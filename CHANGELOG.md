@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.4] - 2026-12-12
+- `vpn.exe` reopens itself in Windows Terminal instead of the old console window (bigger font, colours, symbols)
+
 ## [20261212.3] - 2026-12-12
 - `vpn update` (exe): checks the version first and explains when a new release is still building
 - Downloaded `vpn.exe` is sanity-checked before it replaces the old one

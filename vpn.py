@@ -45,7 +45,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.3"
+TOOL_VERSION = "20261212.4"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -63,6 +63,7 @@ UPDATE_CHECK_HOURS = 24     # normal runs check for a newer version at most this
 # =============================================================== settings ===
 FINAL_DELAY_SECONDS = 4     # result stays on screen this long (any key keeps it open)
 COUNTDOWN_SECONDS = 3
+PREFER_WINDOWS_TERMINAL = True  # reopen in Windows Terminal when Windows gave us the old console
 WATCH_PROMPT_SECONDS = 10   # "keep watching?" question at the end; no answer = close
 WATCH_INTERVAL = 10         # seconds between checks while watching
 # Account-lockout protection while watching:
@@ -2724,6 +2725,40 @@ def offer_install():
         out()
 
 
+def maybe_move_to_terminal(mode):
+    """vpn.exe is started elevated, and Windows always puts elevated programs in the old
+    console (small font, white title bar, scrollbar). If this console was opened just for us
+    (Win+R / double-click - not a cmd window you were using), reopen in Windows Terminal.
+    We're already admin, so Windows Terminal starts as admin too: no second prompt."""
+    if os.name != "nt" or not PREFER_WINDOWS_TERMINAL or os.environ.get("WT_SESSION"):
+        return
+    if mode not in ("connect", "watch", "routes", "off"):
+        return                                     # short commands: stay where you typed them
+    wt = shutil.which("wt.exe") or shutil.which("wt")
+    if not wt:
+        return
+    try:
+        pids = (wintypes.DWORD * 32)()
+        n = ctypes.windll.kernel32.GetConsoleProcessList(pids, 32)
+        names = {_proc_name(pids[i]).lower() for i in range(min(n, 32))}
+    except Exception:
+        return
+    shells = {"cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "wsl.exe", "nu.exe",
+              "windowsterminal.exe", "openconsole.exe", "code.exe"}
+    if names & shells:
+        return                                     # you ran it from a shell: stay in it
+    if FROZEN:
+        cmd = [sys.executable] + sys.argv[1:]
+    else:
+        cmd = [sys.executable.replace("pythonw.exe", "python.exe"),
+               os.path.abspath(sys.argv[0])] + sys.argv[1:]
+    try:
+        subprocess.Popen([wt, "-w", "new", "--title", "VPN Tool"] + cmd, close_fds=True)
+    except Exception:
+        return                                     # couldn't start it: just carry on here
+    os._exit(0)
+
+
 def main():
     args = [a.strip().lower().lstrip("/") for a in sys.argv[1:]]
     stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
@@ -2735,6 +2770,7 @@ def main():
         if mode not in MODES:
             mode = "help"
 
+    maybe_move_to_terminal(mode)
     clear_screen()
     welcome(MODES[mode])
     if mode == "connect":
