@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.13"
+TOOL_VERSION = "20261212.14"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2233,26 +2233,36 @@ def _http_get(url, timeout=8) -> bytes:
         return r.read()
 
 
-def remote_version():
-    """(version, script bytes) of the latest vpn.py on GitHub."""
-    raw = _http_get(f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/vpn.py")
+def remote_version(with_script=False):
+    """(version, vpn.py bytes or None) of the latest GitHub RELEASE - not the branch,
+    so unfinished work pushed to main never reaches anyone."""
+    info = json.loads(_http_get(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"))
+    tag = info["tag_name"]
+    ver = tag.lstrip("vV")
+    if not re.fullmatch(r"\d+(?:\.\d+)?", ver):
+        raise ValueError(f"unexpected release tag {tag}")
+    if not with_script:
+        return ver, None
+    raw = _http_get(f"https://github.com/{UPDATE_REPO}/releases/download/{tag}/vpn.py", timeout=60)
     m = re.search(rb'^TOOL_VERSION\s*=\s*"(\d+(?:\.\d+)?)"', raw, re.M)
-    if not m:
-        raise ValueError("no TOOL_VERSION in the downloaded file")
-    return m.group(1).decode(), raw
+    if not m or m.group(1).decode() != ver:
+        raise ValueError("the release's vpn.py doesn't match its version")
+    return ver, raw
 
 
-def changes_since(version):
-    """CHANGELOG.md entries newer than `version` (headings like '## 20261211')."""
+def changes_since(version, upto=None):
+    """CHANGELOG.md entries newer than `version`, up to the release `upto`."""
+    ref = f"v{upto}" if upto else UPDATE_BRANCH
     try:
-        text = _http_get(f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/CHANGELOG.md").decode("utf-8", "replace")
+        text = _http_get(f"https://raw.githubusercontent.com/{UPDATE_REPO}/{ref}/CHANGELOG.md").decode("utf-8", "replace")
     except Exception:
         return []
     lines, take = [], False
     for line in text.splitlines():
         m = re.match(r"^##\s+\[?v?(\d{8}(?:\.\d+)?)", line)
         if m:
-            take = ver_key(m.group(1)) > ver_key(version)
+            take = ver_key(m.group(1)) > ver_key(version) and \
+                (not upto or ver_key(m.group(1)) <= ver_key(upto))
         elif take and line.strip().startswith(("-", "*")):
             lines.append(line.strip().lstrip("-* ").strip())
     return lines
@@ -2321,7 +2331,7 @@ def mode_update():
             s.fail(f"update failed: {e}")
             out()
             return
-        for line in changes_since(TOOL_VERSION)[:12]:
+        for line in changes_since(TOOL_VERSION, ver)[:12]:
             s.note(line)
         if running_installed():
             save_settings(installed_version=ver)
@@ -2336,8 +2346,8 @@ def mode_update():
                 subprocess.run([sys.executable, "install"], env=clean_env())
         return
     try:
-        s.update("reading the latest version")
-        ver, raw = remote_version()
+        s.update("checking the latest release")
+        ver, _ = remote_version()
     except Exception as e:
         s.fail(f"can't reach GitHub ({type(e).__name__}) - behind a proxy or offline?")
         out()
@@ -2345,6 +2355,17 @@ def mode_update():
     save_settings(update_checked=time.time(), update_available=ver)
     if ver_key(ver) <= ver_key(TOOL_VERSION):
         s.ok(f"you have the latest version (v{TOOL_VERSION})")
+        out()
+        return
+    try:
+        s.update(f"downloading vpn.py v{ver}")
+        ver, raw = remote_version(with_script=True)
+    except Exception as e:
+        if "404" in str(e):
+            s.warn(f"v{ver} is out, but its files aren't ready yet (still building) - "
+                   "try again in a few minutes")
+        else:
+            s.fail(f"download failed: {e}")
         out()
         return
     script = os.path.abspath(sys.argv[0])
@@ -2357,7 +2378,7 @@ def mode_update():
         s.fail(f"update failed: {e} - nothing changed")
         out()
         return
-    for line in changes_since(TOOL_VERSION)[:12]:
+    for line in changes_since(TOOL_VERSION, ver)[:12]:
         s.note(line)
     if running_installed():
         save_settings(installed_version=ver)

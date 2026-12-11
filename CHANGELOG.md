@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.14] - 2026-12-12
+- `vpn update` and the daily update hint now use the latest **GitHub release**, not the main branch - pushing work-in-progress to main no longer reaches anyone
+
 ## [20261212.13] - 2026-12-12
 - `vpn update` on an older install now also switches Win+R to the new launcher (before, you had to run `vpn install` once)
 
