@@ -1,6 +1,10 @@
 # Changelog
 
-All notable changes. Versions are dates (`YYYYMMDD`); `vpn update` shows the entries newer than yours.
+All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
+
+## [20261212.2] - 2026-12-12
+- New app icon for `vpn.exe`: a flat lightning bolt
+- Same-day releases are numbered `YYYYMMDD.2`, `.3` …
 
 ## [20261212] - 2026-12-12
 - `vpn.exe` installs itself: on the first run it offers to set up Win+R → vpn
