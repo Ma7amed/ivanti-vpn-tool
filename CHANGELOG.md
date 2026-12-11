@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes. Versions are dates (`YYYYMMDD`); `vpn update` shows the entries newer than yours.
+
+## [20261211] - 2026-12-11
+- Support for Ivanti's **New-UX** interface (auto-detected, Classic still supported)
+- Much faster: each Ivanti window is read in one call instead of control by control
+- `vpn update` command and a daily "update available" hint
+- `vpn inspect` finds Ivanti windows from any process (and ignores browser tabs)
+
+## [20261209] - 2026-12-09
+- New live status screen: fixed header, one line per item, recent events, nothing scrolls
+- Full details written to `%APPDATA%\VPNTool\vpn.log`
+- Status shown in the window title
+- Keyboard guard: Ivanti pop-ups no longer interrupt your typing
+- Ivanti's window is only opened when really needed
+
+## [20261207] - 2026-12-07
+- Checks that the VPN server is reachable before connecting; waits while offline
+- Watch mode no longer counts offline time as failed attempts
+
+## [20261206] - 2026-12-06
+- Routes are added before connecting (no internet gap after the tunnel comes up)
+- Restarts Ivanti when it is stuck "Connecting" for 90 seconds
+- "Keep watching?" remembers your last answer
+
+## [20261202] - 2026-12-02
+- Text typed into the token box by accident is replaced
+- Buttons are pressed without keystrokes
+
+## [20261130] - 2026-11-30
+- Fixed: with several connections, the wrong connection could be started
+- Sign-in windows for other connections are cancelled, never filled
+- Waits when Ivanti is already reconnecting by itself
+- `vpn install` backs up older VPN tools found in the home folder
+
+## [20261129] - 2026-11-29
+- Watch mode with auto-reconnect (`vpn watch`)
+- Account-lockout protection: one code per retry, back-off, stop after failed logins
+
+## [20261126] - 2026-11-26
+- Restarts Ivanti when the token box is missing; starts Ivanti if it isn't running
+- Random soft accent colours
+
+## [20261123] - 2026-11-23
+- Several Ivanti connections: choose once, remembered
+- First-run TOTP prompt, automatic package install, `vpn install`, `vpn.exe` build
+
+## [20261122] - 2026-11-22
+- First combined release: Ivanti login + split-tunnel routes + internet check in one tool
