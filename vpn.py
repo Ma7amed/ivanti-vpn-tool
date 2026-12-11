@@ -7,10 +7,6 @@ VPN TOOL v2 - one command to get on the VPN *and* keep the internet working.
 
 Usage:
   vpn                 connect (if needed) + routes, then offer to keep watching   [admin]
-                      (opens the terminal view or the app - whichever you chose)
-  vpn app             the window + tray app (VPNTool.exe opens this directly)     [admin]
-  vpn terminal        connect in the terminal view, whatever you chose            [admin]
-  vpn style app|terminal   choose what `vpn` opens
   vpn watch           connect + routes, then watch and auto-reconnect             [admin]
   vpn routes          routes only, don't touch Ivanti                             [admin]
   vpn off             remove the routes again                                     [admin]
@@ -49,7 +45,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.8"
+TOOL_VERSION = "20261212.9"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -106,11 +102,8 @@ CONNSTORE_CANDIDATES = [     # where Ivanti keeps its connection list
     r"C:\ProgramData\Ivanti Secure Access\ConnectionStore\connstore.dat",
 ]
 SETTINGS_FILE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "VPNTool", "vpn_settings.json")
-FROZEN = getattr(sys, "frozen", False)          # True when running as a built .exe
-CLI_ASSET, APP_ASSET = "vpn.exe", "VPNTool.exe"  # release file names
-APP_BUILD = FROZEN and os.path.basename(sys.executable).lower() == APP_ASSET.lower()  # the app exe
-PACKAGES = {"pywinauto": "pywinauto", "pyotp": "pyotp", "keyring": "keyring",   # module -> pip name
-            "pystray": "pystray", "PIL": "pillow"}
+FROZEN = getattr(sys, "frozen", False)          # True when running as the built vpn.exe
+PACKAGES = {"pywinauto": "pywinauto", "pyotp": "pyotp", "keyring": "keyring"}   # module -> pip name
 PIP_EXTRA_ARGS = []         # e.g. ["--proxy", "http://proxy.company.com:8080"]
 ON_EXISTING_SESSION = "replace"   # "Session already running" window: "replace" = Connect, "keep" = Cancel
 
@@ -198,9 +191,6 @@ def _enable_vt() -> bool:
         return False
 
 
-APP_MODE = False            # True while the window/tray app is running (no console, no keys)
-CANCEL = threading.Event()  # the app's Cancel button
-APP_UI = None               # the running VpnApp, if any
 VT = _enable_vt()
 with contextlib.suppress(Exception):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -654,11 +644,6 @@ def key_pressed() -> bool:
 
 
 def esc_pressed() -> bool:
-    if CANCEL.is_set():
-        CANCEL.clear()
-        return True
-    if APP_MODE:
-        return False
     if msvcrt and msvcrt.kbhit():
         return msvcrt.getwch() in ("\x1b", "\x03")
     return False
@@ -744,7 +729,7 @@ def fmt_dur(sec: float) -> str:
     return f"{h}h {m:02d}m" if h else (f"{m}m {s_:02d}s" if m else f"{s_}s")
 
 
-def watch_loop(nif, stop_event=None):
+def watch_loop(nif):
     """Stay open: re-check every WATCH_INTERVAL s, reconnect + re-route when needed."""
     say(f"Watching the VPN · checks every {WATCH_INTERVAL}s", WHITE, ACCENT)
     if not DASH:
@@ -781,11 +766,9 @@ def watch_loop(nif, stop_event=None):
     while True:
         tick += 1
         status()
-        key = msvcrt.getwch().lower() if (msvcrt and not APP_MODE and msvcrt.kbhit()) else ""
+        key = msvcrt.getwch().lower() if (msvcrt and msvcrt.kbhit()) else ""
         if key == "r" and DASH:
             DASH.redraw()
-        if stop_event is not None and stop_event.is_set():
-            key = "\x1b"
         if key in ("\x1b", "\x03"):
             if not DASH:
                 out("\r" + CLR, end="")
@@ -1303,10 +1286,6 @@ def pick_profile(s: Step, force=False):
         return saved, []                       # unknown list: single-profile behaviour
     if len(profs) == 1 and not force:
         return names[0], names
-    if APP_MODE:                                # the app picks the connection in its own menu
-        pick = saved if saved in names else names[0]
-        save_settings(profile=pick)
-        return pick, names
     if saved in names and not force:
         if not msvcrt:
             return saved, names
@@ -1377,13 +1356,6 @@ def ask_secret(step: Step) -> str:
     """First run: ask for the TOTP secret right here, check it, save it."""
     import keyring
     import pyotp
-    if APP_MODE and APP_UI:
-        secret = APP_UI.ask_secret()
-        if not secret:
-            raise StepFailed("no TOTP secret entered")
-        keyring.set_password(KEYRING_SERVICE, "totp", secret)
-        step.note("TOTP secret saved to Windows Credential Manager")
-        return secret
     step.pause()
     try:
         out(f"\n  {fg(ACCENT)}?{RESET} {BOLD}First run - paste your TOTP secret{RESET}")
@@ -2181,8 +2153,6 @@ def pick_interface(s: Step, prefer=None):
         return wifi or ifs[0]          # unattended: never block on a menu
 
     wifi = next((i for i in ifs if i.wireless), None)
-    if APP_MODE:
-        return wifi or ifs[0]
     if wifi:
         if not msvcrt:
             return wifi
@@ -2249,936 +2219,6 @@ def step_check(nif: NetIf):
             return True
     s.fail("No answer from " + ", ".join(h for h, _ in CHECK_TARGETS))
     return False
-
-
-def disconnect_ivanti(step: Step, profile=None, names=()) -> bool:
-    """Press Disconnect on OUR connection (Classic row or New-UX details panel)."""
-    if not tunnel_adapter():
-        return True
-    _iuia()
-    shown = pressed = False
-    end = time.time() + 45
-    while time.time() < end:
-        if not tunnel_adapter():
-            return True
-        if esc_pressed():
-            raise KeyboardInterrupt
-        try:
-            h = find_newux_hwnd()
-            if h:
-                snap = snapshot(h)
-                name, _ = nx_details(snap)
-                if name != profile and (profile or name is None):
-                    nx_open_details(h, profile, names, step)
-                    time.sleep(UI_POLL)
-                    continue
-                btn = s_find(snap, "Button", "Disconnect")
-            else:
-                main = [hw for hw, t in classic_windows() if t == MAIN_TITLE]
-                if not main:
-                    if not shown:
-                        subprocess.Popen([pulse_exe(), "-show"])
-                        shown = True
-                        step.update("opening the Ivanti window")
-                    time.sleep(UI_POLL)
-                    continue
-                snap = snapshot(main[0])
-                if profile and len(names) > 1:
-                    row, _ = s_profile_row(snap, profile, names)
-                    btn = (row or {}).get("disconnect")
-                else:
-                    btn = s_find(snap, "Button", "Disconnect")
-            if btn and not pressed and press(btn):
-                pressed = True
-                step.note(f"pressed Disconnect{f' on {profile}' if profile else ''}")
-                step.update("waiting for the tunnel to close")
-        except (StepFailed, KeyboardInterrupt):
-            raise
-        except Exception:
-            pass
-        time.sleep(UI_POLL)
-    return not tunnel_adapter()
-
-
-def step_disconnect():
-    s = Step("Ivanti", "disconnect", "Disconnecting")
-    try:
-        profs = ivanti_profiles()
-        names = [n for n, _ in profs]
-        saved = load_settings().get("profile")
-        profile = saved if saved in names else (names[0] if len(names) == 1 else saved)
-        ok = disconnect_ivanti(s, profile, names)
-    except StepFailed as e:
-        s.fail(str(e))
-        return False
-    if ok:
-        s.ok("Disconnected")
-        return True
-    s.fail("still connected - disconnect it in Ivanti")
-    return False
-
-
-def step_remove_routes():
-    s = Step("Routes", "remove", "Cleaning")
-    try:
-        rows = tool_routes(forward_table())
-        if not rows:
-            s.ok("No tool routes present")
-            return True
-        s.update(f"removing {len(rows)}")
-        fails = [rc for rc in (iphlpapi.DeleteIpForwardEntry(ctypes.byref(r)) for r in rows) if rc]
-        if fails:
-            s.note("Windows refused some deletes - using route.exe", YELLOW)
-            for c in {str(n) for n in wanted_routes()} | set(LEGACY_ROUTES):
-                net = ipaddress.ip_network(c)
-                _route_exe(["delete", str(net.network_address), "mask", str(net.netmask)])
-        s.ok(f"{len(rows)} routes removed - internet goes through the VPN")
-        return True
-    except Exception as e:
-        s.fail(str(e))
-        return False
-
-
-def current_nif():
-    """The internet interface to route through, without asking."""
-    ifs = internet_interfaces()
-    if not ifs:
-        return None
-    return next((i for i in ifs if i.wireless), None) or ifs[0]
-
-
-# ==================================================================== app ===
-# The window + tray app. Same engine as the terminal: steps report into AppModel (the
-# same rows / events / activity the terminal's live screen shows) and Tk draws it.
-
-class AppModel:
-    """Drop-in for Dash: Step / say / prompt_line write here; the window reads it."""
-
-    def __init__(self):
-        self.rows = {}
-        self.events = deque(maxlen=300)
-        self.act = None
-        self.idle = ""
-        self.bottom = None
-        self.paused = False
-        self.version = 0
-        self.notify = None                       # set by the app: (text, color) -> toast
-
-    def _bump(self):
-        self.version += 1
-
-    def set_row(self, label, color, text):
-        self.rows[label] = (color, text)
-        self._bump()
-
-    def event(self, text, color=GREY):
-        self.events.append((time.strftime("%H:%M:%S"), text, color))
-        log(text)
-        self._bump()
-        if self.notify and (color in (YELLOW, RED) or text.startswith("Back online")):
-            with contextlib.suppress(Exception):
-                self.notify(text, color)
-
-    # Dash interface the engine calls; nothing to draw here
-    def pause(self):
-        pass
-
-    def resume(self):
-        pass
-
-    def redraw(self):
-        pass
-
-    def render(self):
-        pass
-
-    def stop(self):
-        pass
-
-
-def app_icon_image(size=64, dot=None):
-    """The bolt icon drawn with Pillow (tray + window), optional status dot."""
-    from PIL import Image, ImageDraw
-    k = 4                                        # draw big, scale down = smooth edges
-    S = size * k
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((0, 0, S - 1, S - 1), radius=int(S * 0.22), fill="#FFC83D")
-    pts = [(292, 92), (150, 290), (246, 290), (214, 420), (362, 214), (266, 214)]
-    d.polygon([(x / 512 * S, y / 512 * S) for x, y in pts], fill="#22252B")
-    if dot:
-        r = S * 0.2
-        cx = cy = S - r - S * 0.02
-        d.ellipse((cx - r - S * 0.05, cy - r - S * 0.05, cx + r + S * 0.05, cy + r + S * 0.05), fill="#1b1b1f")
-        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=dot)
-    return img.resize((size, size), Image.LANCZOS)
-
-
-def _hex(rgb):
-    return "#%02x%02x%02x" % tuple(rgb)
-
-
-class VpnApp:
-    BG, CARD, LINE, LOG = "#1b1b1f", "#232328", "#2f2f36", "#161619"
-    TXT, DIM, MUTED = "#ececf1", "#a1a1aa", "#6e6e78"
-    YEL, YEL_TXT = "#FFC83D", "#22252B"
-    C_OK, C_WARN, C_OFF, C_BAD = "#4CC38A", "#F5B342", "#6e6e78", "#F26D6D"
-
-    def __init__(self, autostart=False):
-        import queue
-        import tkinter as tk
-        self.tk = tk
-        global DASH, APP_UI
-        self.model = AppModel()
-        self.model.notify = self._notify
-        DASH, APP_UI = self.model, self             # steps report here from the very start
-        self.jobs = queue.Queue()                # work for the engine thread
-        self.ui = queue.Queue()                  # callables to run on the Tk thread
-        self.op = None                           # current engine job name
-        self.watch_stop = threading.Event()
-        self.connected = bool(tunnel_adapter())
-        self.up_since = time.time() if self.connected else None
-        self.reconnects = 0
-        self.tray = None
-        self.hidden_note = False
-        self.tick = 0
-        st = load_settings()
-        self.watch_on = bool(st.get("watch", True))
-        self.profiles = [n for n, _ in ivanti_profiles()]
-        self.profile = st.get("profile") if st.get("profile") in self.profiles else \
-            (self.profiles[0] if self.profiles else (st.get("profile") or "VPN"))
-        self._build()
-        self._start_tray()
-        threading.Thread(target=self._engine, daemon=True).start()
-        self.root.after(150, self._refresh)
-        self.model.event(f"VPN Tool v{TOOL_VERSION} started", GREY)
-        if autostart:
-            self.root.withdraw()
-            self.run("connect")
-        else:
-            self.run("status")
-            self.root.after(800, self._offer_install)
-        background_update_check()
-
-    # ------------------------------------------------------------- building
-    def _build(self):
-        tk = self.tk
-        r = self.root = tk.Tk()
-        r.title("VPN Tool")
-        r.configure(bg=self.BG)
-        r.resizable(True, True)
-        self.scale = r.winfo_fpixels("1i") / 96
-        with contextlib.suppress(Exception):
-            from PIL import ImageTk
-            self._icon_img = ImageTk.PhotoImage(app_icon_image(64))
-            r.iconphoto(True, self._icon_img)
-        r.protocol("WM_DELETE_WINDOW", self.hide)
-        F = "Segoe UI"
-        self.f_title = (F, 15, "bold")
-        self.f_body = (F, 10)
-        self.f_small = (F, 9)
-        self.f_bold = (F, 10, "bold")
-        self.f_mono = ("Cascadia Mono", 9) if "Cascadia Mono" in self._fonts() else ("Consolas", 9)
-
-        outer = tk.Frame(r, bg=self.BG, padx=self.S(18), pady=self.S(18))
-        outer.pack(fill="both", expand=True)
-
-        # --- hero card
-        hero = self._card(outer)
-        top = tk.Frame(hero, bg=self.CARD)
-        top.pack(fill="x")
-        self.badge = tk.Canvas(top, width=self.S(52), height=self.S(52), bg=self.CARD, highlightthickness=0)
-        self.badge.pack(side="left")
-        txt = tk.Frame(top, bg=self.CARD)
-        txt.pack(side="left", padx=(self.S(14), 0), fill="x", expand=True)
-        line = tk.Frame(txt, bg=self.CARD)
-        line.pack(anchor="w")
-        self.hero_dot = tk.Canvas(line, width=self.S(10), height=self.S(10), bg=self.CARD, highlightthickness=0)
-        self.hero_dot.pack(side="left", padx=(0, self.S(8)))
-        self.hero_title = tk.Label(line, text="", font=self.f_title, bg=self.CARD, fg=self.TXT)
-        self.hero_title.pack(side="left")
-        self.hero_sub = tk.Label(txt, text="", font=self.f_small, bg=self.CARD, fg=self.DIM,
-                                 anchor="w", justify="left", wraplength=self.S(290))
-        self.hero_sub.pack(anchor="w", pady=(self.S(2), 0))
-        btns = tk.Frame(hero, bg=self.CARD)
-        btns.pack(fill="x", pady=(self.S(16), 0))
-        self.primary = tk.Label(btns, text="Connect", font=(F, 11, "bold"), cursor="hand2",
-                                pady=self.S(10), bg=self.YEL, fg=self.YEL_TXT)
-        self.primary.pack(side="left", fill="x", expand=True)
-        self.primary.bind("<Button-1>", lambda e: self.on_primary())
-        self.prof_btn = tk.Label(btns, text=f"{self.profile}  ▾", font=self.f_body, cursor="hand2",
-                                 bg=self.BG, fg=self.TXT, padx=self.S(14), pady=self.S(10),
-                                 highlightthickness=1, highlightbackground=self.LINE)
-        self.prof_btn.pack(side="left", padx=(self.S(10), 0))
-        self.prof_btn.bind("<Button-1>", self._pick_profile)
-
-        # --- status rows
-        rows = self._card(outer, pady=self.S(6))
-        self.row_w = {}
-        for i, label in enumerate(("VPN", "Routes", "Internet", "Watch")):
-            fr = tk.Frame(rows, bg=self.CARD)
-            fr.pack(fill="x", pady=self.S(7))
-            tk.Label(fr, text=label, width=9, anchor="w", font=self.f_small, bg=self.CARD,
-                     fg=self.MUTED).pack(side="left")
-            dot = tk.Canvas(fr, width=self.S(10), height=self.S(10), bg=self.CARD, highlightthickness=0)
-            dot.pack(side="left", padx=(0, self.S(10)))
-            t = tk.Label(fr, text="…", font=self.f_body, bg=self.CARD, fg=self.TXT, anchor="w",
-                         justify="left", wraplength=self.S(290))
-            t.pack(side="left", fill="x", expand=True)
-            self.row_w[label] = (dot, t)
-            if i < 3:
-                tk.Frame(rows, bg=self.LINE, height=1).pack(fill="x")
-
-        # --- switches
-        sw = self._card(outer, pady=self.S(4))
-        self.sw_watch = self._switch(sw, "Auto-reconnect",
-                                     "Reconnect and restore routes when the VPN drops", self.on_watch_toggle)
-        tk.Frame(sw, bg=self.LINE, height=1).pack(fill="x")
-        self.sw_start = self._switch(sw, "Start with Windows",
-                                     "Sits in the tray and connects when you sign in", self.on_startup_toggle)
-
-        # --- recent
-        head = tk.Frame(outer, bg=self.BG)
-        head.pack(fill="x", pady=(self.S(4), self.S(6)))
-        tk.Label(head, text="Recent", font=self.f_bold, bg=self.BG, fg=self.TXT).pack(side="left")
-        lk = tk.Label(head, text="Open log", font=self.f_small, bg=self.BG, fg=self.YEL, cursor="hand2")
-        lk.pack(side="right")
-        lk.bind("<Button-1>", lambda e: self.open_log())
-        box = tk.Frame(outer, bg=self.LOG, highlightthickness=1, highlightbackground="#26262b")
-        box.pack(fill="both", expand=True)
-        self.log_text = tk.Text(box, height=7, width=52, bg=self.LOG, fg="#c9c9d1", bd=0,
-                                font=self.f_mono, padx=self.S(12), pady=self.S(8), wrap="word",
-                                highlightthickness=0, cursor="arrow")
-        self.log_text.pack(fill="both", expand=True)
-        for name, col in (("ok", self.C_OK), ("warn", self.C_WARN), ("bad", self.C_BAD),
-                          ("off", self.C_OFF), ("time", self.MUTED)):
-            self.log_text.tag_configure(name, foreground=col)
-        self.log_text.configure(state="disabled")
-        self._log_version = -1
-
-        # --- activity + footer
-        self.activity = tk.Label(outer, text="", font=self.f_small, bg=self.BG, fg=self.YEL, anchor="w")
-        self.activity.pack(fill="x", pady=(self.S(10), 0))
-        foot = tk.Frame(r, bg=self.BG, padx=self.S(18), pady=self.S(10))
-        foot.pack(fill="x")
-        tk.Frame(r, bg="#26262b", height=1).place(relx=0, rely=1.0, y=-self.S(38), relwidth=1)
-        self.foot_ver = tk.Label(foot, text=f"v{TOOL_VERSION}", font=self.f_small, bg=self.BG, fg=self.MUTED)
-        self.foot_ver.pack(side="left")
-        up = tk.Label(foot, text="Check for updates", font=self.f_small, bg=self.BG, fg=self.DIM, cursor="hand2")
-        up.pack(side="right")
-        up.bind("<Button-1>", lambda e: self.run("update"))
-        self.root.update_idletasks()
-        self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
-        self._dark_titlebar()
-        self._set_switch(self.sw_watch, self.watch_on)
-        self._set_switch(self.sw_start, False)
-        threading.Thread(target=lambda: self.ui.put(
-            lambda on=startup_task_exists(): self._set_switch(self.sw_start, on)), daemon=True).start()
-
-    def S(self, px):
-        return int(round(px * self.scale))
-
-    def _fonts(self):
-        with contextlib.suppress(Exception):
-            from tkinter import font
-            return set(font.families())
-        return set()
-
-    def _card(self, parent, pady=None):
-        tk = self.tk
-        c = tk.Frame(parent, bg=self.CARD, highlightthickness=1, highlightbackground=self.LINE,
-                     padx=self.S(16), pady=pady if pady is not None else self.S(16))
-        c.pack(fill="x", pady=(0, self.S(14)))
-        return c
-
-    def _switch(self, parent, title, hint, command):
-        tk = self.tk
-        fr = tk.Frame(parent, bg=self.CARD)
-        fr.pack(fill="x", pady=self.S(10))
-        tx = tk.Frame(fr, bg=self.CARD)
-        tx.pack(side="left", fill="x", expand=True)
-        tk.Label(tx, text=title, font=(self.f_body[0], 10, "bold"), bg=self.CARD, fg=self.TXT,
-                 anchor="w").pack(anchor="w")
-        tk.Label(tx, text=hint, font=self.f_small, bg=self.CARD, fg=self.MUTED, anchor="w").pack(anchor="w")
-        cv = tk.Canvas(fr, width=self.S(44), height=self.S(24), bg=self.CARD, highlightthickness=0,
-                       cursor="hand2")
-        cv.pack(side="right")
-        cv.bind("<Button-1>", lambda e: command())
-        return cv
-
-    def _set_switch(self, cv, on):
-        cv.delete("all")
-        w, h = self.S(44), self.S(24)
-        col = self.YEL if on else "#3a3a42"
-        cv.create_oval(0, 0, h, h, fill=col, outline=col)
-        cv.create_oval(w - h, 0, w, h, fill=col, outline=col)
-        cv.create_rectangle(h / 2, 0, w - h / 2, h, fill=col, outline=col)
-        k = self.S(3)
-        x = w - h + k if on else k
-        cv.create_oval(x, k, x + h - 2 * k, h - k, fill="#ffffff", outline="#ffffff")
-
-    def _dark_titlebar(self):
-        with contextlib.suppress(Exception):
-            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
-            val = ctypes.c_int(1)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
-
-    def _draw_badge(self, bg, fg):
-        cv = self.badge
-        cv.delete("all")
-        s = self.S(52)
-        r = self.S(14)
-        for x0, y0 in ((0, 0), (s - 2 * r, 0), (0, s - 2 * r), (s - 2 * r, s - 2 * r)):
-            cv.create_oval(x0, y0, x0 + 2 * r, y0 + 2 * r, fill=bg, outline=bg)
-        cv.create_rectangle(r, 0, s - r, s, fill=bg, outline=bg)
-        cv.create_rectangle(0, r, s, s - r, fill=bg, outline=bg)
-        pts = [(292, 92), (150, 290), (246, 290), (214, 420), (362, 214), (266, 214)]
-        k = s / 512 * 0.62
-        off = s * 0.19
-        cv.create_polygon(*[c for x, y in pts for c in (off + x * k, off + y * k)], fill=fg, outline=fg)
-
-    @staticmethod
-    def _dot(cv, color):
-        cv.delete("all")
-        w = int(cv["width"])
-        cv.create_oval(1, 1, w - 1, w - 1, fill=color, outline=color)
-
-    # ------------------------------------------------------------- tray
-    def _start_tray(self):
-        try:
-            import pystray
-        except Exception:
-            return
-        item = pystray.MenuItem
-        self._tray_state = None
-        menu = pystray.Menu(
-            item(lambda i: self._status_line(), None, enabled=False),
-            pystray.Menu.SEPARATOR,
-            item(lambda i: self._primary_label(), lambda i, it: self.ui.put(self.on_primary)),
-            item("Auto-reconnect", lambda i, it: self.ui.put(self.on_watch_toggle),
-                 checked=lambda i: self.watch_on),
-            item("Remove internet routes", lambda i, it: self.ui.put(lambda: self.run("routes_off"))),
-            pystray.Menu.SEPARATOR,
-            item("Open VPN Tool", lambda i, it: self.ui.put(self.show), default=True),
-            item("Check for updates", lambda i, it: self.ui.put(lambda: self.run("update"))),
-            item("Quit", lambda i, it: self.ui.put(self.quit)),
-        )
-        self.tray = pystray.Icon("VPNTool", app_icon_image(64, self.C_OFF), "VPN Tool", menu)
-        self.tray.run_detached()
-
-    def _notify(self, text, color):
-        if self.tray:
-            title = {YELLOW: "VPN Tool", RED: "VPN Tool - problem"}.get(color, "VPN Tool")
-            self.tray.notify(text, title)
-
-    def _status_line(self):
-        return f"{self.profile} · {self._state()[0]}"
-
-    # ------------------------------------------------------------- state
-    def _state(self):
-        """(title, color, subtitle) for the hero card and the tray."""
-        act = self.model.act
-        if self.op in ("connect", "watch") and act:
-            d = act.get("detail") or act.get("verb", "")
-            el = int(time.perf_counter() - act["t0"])
-            return "Connecting…", self.C_WARN, f"{d} · {el}s"
-        if self.op == "disconnect":
-            return "Disconnecting…", self.C_WARN, (act or {}).get("detail", "")
-        if self.op == "routes_off":
-            return "Removing routes…", self.C_WARN, ""
-        if self.op == "update":
-            return "Updating…", self.C_WARN, (act or {}).get("detail", "")
-        if self.connected:
-            up = fmt_dur(time.time() - (self.up_since or time.time()))
-            extra = " · watching" if self.op == "watch" else ""
-            rc = f" · {self.reconnects} reconnect{'s' if self.reconnects != 1 else ''}" if self.reconnects else ""
-            return "Connected", self.C_OK, f"{self.profile} · up {up}{rc}{extra}"
-        if self.op == "watch":
-            return "Waiting", self.C_WARN, f"{self.profile} · will reconnect when possible"
-        return "Disconnected", self.C_OFF, f"{self.profile} · ready to connect"
-
-    def _primary_label(self):
-        if self.op in ("connect", "disconnect", "routes_off", "update") or \
-                (self.op == "watch" and self.model.act):
-            return "Cancel"
-        return "Disconnect" if self.connected else "Connect"
-
-    # ------------------------------------------------------------- refresh
-    def _refresh(self):
-        while not self.ui.empty():
-            with contextlib.suppress(Exception):
-                self.ui.get_nowait()()
-        self.tick += 1
-        self.reconnects = sum(1 for _, t, _c in self.model.events if t.startswith("Back online"))
-        if self.tick % 6 == 0:
-            was = self.connected
-            self.connected = bool(tunnel_adapter())
-            if self.connected and not was:
-                self.up_since = time.time()
-        title, color, sub = self._state()
-        self.hero_title.configure(text=title)
-        self.hero_sub.configure(text=sub)
-        self._dot(self.hero_dot, color)
-        if color == self.C_OK:
-            self._draw_badge(self.YEL, self.YEL_TXT)
-        elif color == self.C_WARN:
-            self._draw_badge("#3a3220", self.YEL)
-        else:
-            self._draw_badge("#2a2a30", "#8b8b95")
-        lab = self._primary_label()
-        yellow = lab == "Connect"
-        self.primary.configure(text=lab, bg=self.YEL if yellow else self.LINE,
-                               fg=self.YEL_TXT if yellow else self.TXT)
-        colors = {GREEN: self.C_OK, YELLOW: self.C_WARN, RED: self.C_BAD, GREY: self.C_OFF}
-        for label, (dot, t) in self.row_w.items():
-            c, text = self.model.rows.get(label, (GREY, "…"))
-            self._dot(dot, colors.get(c, self.C_OFF))
-            t.configure(text=ANSI_RE.sub("", str(text)))
-        if self._log_version != self.model.version:
-            self._log_version = self.model.version
-            tag = {GREEN: "ok", YELLOW: "warn", RED: "bad"}
-            lt = self.log_text
-            lt.configure(state="normal")
-            lt.delete("1.0", "end")
-            for t, text, c in list(self.model.events)[-60:]:
-                lt.insert("end", t + "  ", "time")
-                lt.insert("end", "● ", tag.get(c, "off"))
-                lt.insert("end", ANSI_RE.sub("", text) + "\n")
-            lt.see("end")
-            lt.configure(state="disabled")
-        act = self.model.act
-        if act:
-            g = "◐◓◑◒"[self.tick % 4]
-            d = act.get("detail") or ""
-            self.activity.configure(text=f"{g}  {act['verb']}…  {d}", fg=self.YEL)
-        elif self.op == "watch":
-            self.activity.configure(text=f"Watching · checks every {WATCH_INTERVAL}s", fg=self.MUTED)
-        else:
-            self.activity.configure(text="")
-        if self.tray:
-            st = (title, color, lab)
-            if st != self._tray_state:
-                self._tray_state = st
-                with contextlib.suppress(Exception):
-                    self.tray.icon = app_icon_image(64, color)
-                    self.tray.title = f"VPN Tool · {title}"
-                    self.tray.update_menu()
-        self.root.after(150, self._refresh)
-
-    # ------------------------------------------------------------- actions
-    def run(self, op):
-        if self.op == "watch" and op != "watch":
-            self.watch_stop.set()                # finish watching first, then do this
-        self.jobs.put(op)
-
-    def on_primary(self):
-        lab = self._primary_label()
-        if lab == "Cancel":
-            CANCEL.set()
-            if self.op == "watch":
-                self.watch_stop.set()
-        elif lab == "Disconnect":
-            self.run("disconnect")
-        else:
-            self.run("connect")
-
-    def on_profile(self, value):
-        self.profile = value
-        save_settings(profile=value)
-        self.prof_btn.configure(text=f"{value}  ▾")
-
-    def _pick_profile(self, _e=None):
-        m = self.tk.Menu(self.root, tearoff=0, bg=self.CARD, fg=self.TXT, activebackground=self.LINE,
-                         activeforeground=self.TXT, font=self.f_body, bd=0)
-        for n in (self.profiles or [self.profile]):
-            m.add_command(label=("✓  " if n == self.profile else "     ") + n,
-                          command=lambda n=n: self.on_profile(n))
-        x = self.prof_btn.winfo_rootx()
-        y = self.prof_btn.winfo_rooty() + self.prof_btn.winfo_height()
-        m.tk_popup(x, y)
-
-    def on_watch_toggle(self):
-        self.watch_on = not self.watch_on
-        save_settings(watch=self.watch_on)
-        self._set_switch(self.sw_watch, self.watch_on)
-        if self.watch_on and self.connected and self.op is None:
-            self.run("watch")
-        elif not self.watch_on:
-            self.watch_stop.set()
-        if self.tray:
-            with contextlib.suppress(Exception):
-                self.tray.update_menu()
-
-    def on_startup_toggle(self):
-        on = not startup_task_exists()
-        ok = set_startup_task(on)
-        self._set_switch(self.sw_start, startup_task_exists())
-        self.model.event(("Starts with Windows" if on else "Won't start with Windows") if ok
-                         else "Couldn't change the Windows start-up task", GREEN if ok else RED)
-
-    def open_log(self):
-        with contextlib.suppress(Exception):
-            os.startfile(LOG_FILE)
-
-    def show(self):
-        self.root.deiconify()
-        self.root.lift()
-        with contextlib.suppress(Exception):
-            self.root.focus_force()
-
-    def hide(self):
-        if not self.tray:                        # no tray icon available: closing = quit
-            self.quit()
-            return
-        self.root.withdraw()
-        if not self.hidden_note:
-            self.hidden_note = True
-            self._notify("Still running in the tray - right-click the bolt for options.", GREY)
-
-    def quit(self):
-        self.watch_stop.set()
-        CANCEL.set()
-        if self.tray:
-            with contextlib.suppress(Exception):
-                self.tray.stop()
-        with contextlib.suppress(Exception):
-            self.root.destroy()
-        os._exit(0)
-
-    def ask_secret(self):
-        """Called from the engine thread: ask on the Tk thread, wait for the answer."""
-        done, box = threading.Event(), {}
-
-        def ask():
-            from tkinter import simpledialog
-            import pyotp
-            self.show()
-            for _ in range(3):
-                v = simpledialog.askstring(
-                    "VPN Tool - first run",
-                    "Paste your TOTP secret (the text after 'secret=' in the\n"
-                    "authenticator backup). It's saved in Windows Credential Manager.",
-                    show="*", parent=self.root)
-                if v is None:
-                    break
-                v = v.replace(" ", "").strip()
-                try:
-                    pyotp.TOTP(v).now()
-                    box["v"] = v
-                    break
-                except Exception:
-                    from tkinter import messagebox
-                    messagebox.showerror("VPN Tool", "That isn't a valid base32 secret - try again.",
-                                         parent=self.root)
-            done.set()
-        self.ui.put(ask)
-        done.wait()
-        return box.get("v")
-
-    def _offer_install(self):
-        if not APP_BUILD or load_settings().get("app_install_offered"):
-            return
-        target = app_install_dir()
-        if os.path.dirname(os.path.abspath(sys.executable)).lower() == target.lower():
-            return
-        from tkinter import messagebox
-        save_settings(app_install_offered=True)
-        if messagebox.askyesno("VPN Tool", "Install VPN Tool so it's in the Start menu?\n\n"
-                                           "You can delete the downloaded copy afterwards.",
-                               parent=self.root):
-            ok, msg = install_app_copy()
-            self.model.event(msg, GREEN if ok else RED)
-
-    # ------------------------------------------------------------- engine thread
-    def _engine(self):
-        while True:
-            op = self.jobs.get()
-            self.op = op
-            CANCEL.clear()
-            try:
-                if op == "status":
-                    self._op_status()
-                elif op == "connect":
-                    nif = self._op_connect()
-                    if nif and self.watch_on:
-                        self.op = "watch"
-                        self._op_watch(nif)
-                elif op == "watch":
-                    nif = current_nif()
-                    if nif:
-                        self._op_watch(nif)
-                elif op == "disconnect":
-                    self.watch_stop.set()
-                    step_disconnect()
-                elif op == "routes_off":
-                    step_remove_routes()
-                elif op == "update":
-                    STATS.pop("updated_to", None)
-                    mode_update()
-                    if STATS.get("updated_to"):
-                        self.ui.put(self._offer_restart)
-            except KeyboardInterrupt:
-                if Step.current and not Step.current.done:
-                    Step.current.fail("Cancelled")
-                self.model.event("Cancelled", YELLOW)
-            except Exception as e:
-                if Step.current and not Step.current.done:
-                    Step.current.fail(f"{type(e).__name__}: {e}")
-                self.model.event(f"Error: {type(e).__name__}: {e}", RED)
-            finally:
-                self.model.act = None
-                self.op = None
-                self.watch_stop.clear()
-                a = tunnel_adapter()
-                self.connected = bool(a)
-                if op != "status":
-                    self.model.set_row("VPN", GREEN if a else GREY,
-                                       f"Connected · {a}" if a else "Not connected")
-
-    def _op_status(self):
-        m = self.model
-        a = tunnel_adapter()
-        m.set_row("VPN", GREEN if a else GREY, f"Connected · {a}" if a else "Not connected")
-        nif = current_nif()
-        if not nif:
-            m.set_row("Routes", RED, "No internet interface (is Wi-Fi connected?)")
-            return
-        try:
-            want, d, ad = plan(nif, forward_table())
-            m.set_row("Routes", GREEN if not (d or ad) else GREY,
-                      f"{len(want)} routes via {nif.short()}" if not (d or ad) else "Not added yet")
-        except Exception:
-            pass
-        ms = tcp_ms(*CHECK_TARGETS[0])
-        m.set_row("Internet", GREEN if ms is not None else RED,
-                  f"Reachable via {nif.alias} · {ms:.0f} ms" if ms is not None else "No answer")
-        m.set_row("Watch", GREY, "On - starts when connected" if self.watch_on else "Off")
-        if a and self.watch_on:
-            self.jobs.put("watch")
-
-    def _op_connect(self):
-        if not ensure_packages(["pywinauto", "pyotp", "keyring"]):
-            return None
-        pre = None
-        if ROUTES_BEFORE_CONNECT and not tunnel_adapter():
-            pre = step_routes(why="adding routes before connecting")
-        if not step_vpn():
-            return None
-        self.connected, self.up_since = True, time.time()
-        nif = step_routes(prefer=pre, why="checking routes after connect" if pre else None)
-        if nif:
-            step_check(nif)
-            say(f"All set - internet via {nif.alias}.", WHITE, GREEN)
-        return nif
-
-    def _op_watch(self, nif):
-        self.watch_stop.clear()
-        watch_loop(nif, stop_event=self.watch_stop)
-        self.model.set_row("Watch", GREY, "Off" if not self.watch_on else "Stopped")
-
-    def _offer_restart(self):
-        from tkinter import messagebox
-        if messagebox.askyesno("VPN Tool", f"Updated to v{STATS.get('updated_to')}. Restart now?",
-                               parent=self.root):
-            restart_self(["app"])
-            self.quit()
-
-    def mainloop(self):
-        self.root.mainloop()
-
-
-# ---- helpers the app uses
-STARTUP_TASK = "VPN Tool"
-
-
-def _self_command(extra):
-    """How to start this program again (exe or script)."""
-    if FROZEN:
-        return [sys.executable] + extra
-    py = sys.executable.replace("python.exe", "pythonw.exe") if "app" in extra else sys.executable
-    return [py, os.path.abspath(sys.argv[0])] + extra
-
-
-def restart_self(extra):
-    reset_frozen_env()
-    with contextlib.suppress(Exception):
-        subprocess.Popen(_self_command(extra), close_fds=True)
-
-
-def startup_task_exists() -> bool:
-    try:
-        return subprocess.run(["schtasks", "/query", "/tn", STARTUP_TASK], capture_output=True,
-                              creationflags=CREATE_NO_WINDOW).returncode == 0
-    except Exception:
-        return False
-
-
-def set_startup_task(on: bool) -> bool:
-    """A logon task with highest privileges: starts the app in the tray, no admin prompt."""
-    try:
-        if not on:
-            return subprocess.run(["schtasks", "/delete", "/tn", STARTUP_TASK, "/f"], capture_output=True,
-                                  creationflags=CREATE_NO_WINDOW).returncode == 0
-        tr = subprocess.list2cmdline(_self_command(["app", "--autostart"]))
-        r = subprocess.run(["schtasks", "/create", "/tn", STARTUP_TASK, "/tr", tr, "/sc", "onlogon",
-                            "/rl", "highest", "/delay", "0000:20", "/f"],
-                           capture_output=True, creationflags=CREATE_NO_WINDOW)
-        return r.returncode == 0
-    except Exception:
-        return False
-
-
-def app_install_dir():
-    return os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "VPN Tool")
-
-
-def install_app_copy():
-    """Copy VPNTool.exe to %LOCALAPPDATA%\\Programs\\VPN Tool and add a Start-menu shortcut."""
-    try:
-        d = app_install_dir()
-        os.makedirs(d, exist_ok=True)
-        dest = os.path.join(d, APP_ASSET)
-        if os.path.abspath(sys.executable).lower() != dest.lower():
-            shutil.copy2(sys.executable, dest)
-        lnk = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
-                           "Programs", "VPN Tool.lnk")
-        ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';"
-              "$s.Arguments='app';$s.WorkingDirectory='%s';$s.Save()") % (lnk, dest, d)
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True,
-                       creationflags=CREATE_NO_WINDOW)
-        save_settings(style="app")
-        return True, "Installed - find VPN Tool in the Start menu"
-    except Exception as e:
-        return False, f"Install failed: {e}"
-
-
-OWN_EXES = {"vpn.exe", "vpntool.exe", "python.exe", "pythonw.exe", "py.exe"}
-
-
-def console_owner():
-    """None = no console; True = a console made just for us (safe to hide/close);
-    False = someone's shell (cmd/PowerShell/Terminal) - leave it alone."""
-    try:
-        k32 = ctypes.windll.kernel32
-        if not k32.GetConsoleWindow():
-            return None
-        pids = (wintypes.DWORD * 32)()
-        n = k32.GetConsoleProcessList(pids, 32)
-        names = {_proc_name(pids[i]).lower() for i in range(min(n, 32))}
-        return not (names - OWN_EXES)
-    except Exception:
-        return None
-
-
-def drop_console():
-    """Hide and leave a console that exists only because vpn.exe is a console program."""
-    with contextlib.suppress(Exception):
-        k32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
-        hwnd = k32.GetConsoleWindow()
-        if hwnd:
-            user32.ShowWindow(hwnd, 0)           # SW_HIDE
-        k32.FreeConsole()
-
-
-def set_dpi_aware():
-    """Draw sharply on high-DPI screens (must run before the first window)."""
-    try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))   # per-monitor v2
-        return
-    except Exception:
-        pass
-    for fn in (lambda: ctypes.windll.shcore.SetProcessDpiAwareness(2),
-               lambda: ctypes.windll.user32.SetProcessDPIAware()):
-        with contextlib.suppress(Exception):
-            fn()
-            return
-
-
-def install_crash_log():
-    """Any crash in the app (main thread, engine thread, Tk callbacks) goes to vpn.log."""
-    import traceback
-
-    def dump(kind, et, ev, tb):
-        log(f"CRASH ({kind}): " + "".join(traceback.format_exception(et, ev, tb)).replace("\n", " | "))
-    sys.excepthook = lambda et, ev, tb: dump("main", et, ev, tb)
-    threading.excepthook = lambda a: dump(f"thread {a.thread.name if a.thread else '?'}",
-                                          a.exc_type, a.exc_value, a.exc_traceback)
-
-
-def run_app(autostart=False):
-    """Start the window + tray app (needs admin, like the terminal version)."""
-    global APP_MODE, APP_UI, DASH
-    owner = console_owner()
-    if owner is False:
-        launch_app_and_exit()                    # typed in a shell: run apart, give the prompt back
-    elif owner:
-        drop_console()                           # a console made just for us: hide and leave it
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
-    set_dpi_aware()                              # before ANY window exists, or Windows blurs it
-    for name in ("stdout", "stderr"):
-        st = getattr(sys, name)
-        try:
-            ok = st is not None and st.fileno() >= 0
-        except Exception:
-            ok = False
-        if not ok:
-            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
-    install_crash_log()
-    APP_MODE = True
-    if not is_admin():
-        if relaunch_as_admin():
-            sys.exit(0)
-        with contextlib.suppress(Exception):
-            ctypes.windll.user32.MessageBoxW(0, "VPN Tool needs administrator rights.", "VPN Tool", 0x10)
-        sys.exit(1)
-    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\VPNToolApp")
-    if ctypes.windll.kernel32.GetLastError() == 183:          # ERROR_ALREADY_EXISTS
-        ctypes.windll.user32.MessageBoxW(0, "VPN Tool is already running - look for the bolt icon "
-                                            "next to the clock.", "VPN Tool", 0x40)
-        sys.exit(0)
-    if not ensure_packages(["pystray", "PIL"]):
-        ctypes.windll.user32.MessageBoxW(0, "Couldn't install pystray / pillow - see the log.",
-                                         "VPN Tool", 0x10)
-        sys.exit(1)
-    log(f"===== app v{TOOL_VERSION} started ({'exe' if FROZEN else 'script'}) =====")
-    try:
-        app = VpnApp(autostart=autostart)
-        APP_UI = app
-        DASH = app.model
-        app.root.report_callback_exception = lambda et, ev, tb: sys.excepthook(et, ev, tb)
-        app.mainloop()
-    except Exception:
-        sys.excepthook(*sys.exc_info())
-        with contextlib.suppress(Exception):
-            ctypes.windll.user32.MessageBoxW(0, f"VPN Tool stopped because of an error.\n"
-                                                f"Details are in {LOG_FILE}", "VPN Tool", 0x10)
-    _ = mutex
-
-
-DETACHED = 0x00000008 | 0x00000200      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-
-
-def launch_app_and_exit():
-    """`vpn` with style=app: start the app as its own process WITHOUT a console (so closing
-    this terminal can't kill it), then leave. Uses VPNTool.exe if installed, else this exe."""
-    cands = [os.path.join(app_install_dir(), APP_ASSET),
-             os.path.join(os.path.dirname(os.path.abspath(sys.executable)), APP_ASSET)]
-    exe = next((c for c in cands if FROZEN and os.path.exists(c)), None)
-    reset_frozen_env()
-    try:
-        if exe:
-            cmd = [exe, "app"]
-        elif FROZEN:
-            cmd = [sys.executable, "app"]      # vpn.exe itself, started with no console
-        else:
-            cmd = _self_command(["app"])       # pythonw
-        subprocess.Popen(cmd, close_fds=True, creationflags=DETACHED,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception as e:
-        log(f"couldn't start the app: {e}")
-        return False
-    os._exit(0)
 
 
 # ================================================================ update ===
@@ -3250,21 +2290,20 @@ def mode_update():
             s.ok(f"you have the latest version (v{TOOL_VERSION})")
             out()
             return
-        asset = APP_ASSET if APP_BUILD else CLI_ASSET
-        url = f"https://github.com/{UPDATE_REPO}/releases/download/v{ver}/{asset}"
+        url = f"https://github.com/{UPDATE_REPO}/releases/download/v{ver}/vpn.exe"
         try:
-            s.update(f"downloading {asset} v{ver}")
+            s.update(f"downloading vpn.exe v{ver}")
             new = _http_get(url, timeout=180)
         except Exception as e:
             if "404" in str(e):
-                s.warn(f"v{ver} is out, but its {asset} isn't ready yet (still building) - "
+                s.warn(f"v{ver} is out, but its vpn.exe isn't ready yet (still building) - "
                        "try again in a few minutes")
             else:
                 s.fail(f"download failed: {e}")
             out()
             return
         if len(new) < 1_000_000 or new[:2] != b"MZ":            # sanity: a real Windows exe
-            s.fail(f"the download doesn't look like {asset} - nothing changed")
+            s.fail("the download doesn't look like vpn.exe - nothing changed")
             out()
             return
         try:
@@ -3281,8 +2320,7 @@ def mode_update():
             return
         for line in changes_since(TOOL_VERSION)[:12]:
             s.note(line)
-        s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as {os.path.basename(sys.executable)}.old")
-        STATS["updated_to"] = ver
+        s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as vpn.exe.old")
         out()
         return
     try:
@@ -3349,17 +2387,15 @@ def ensure_packages(modules):
 def relaunch_as_admin():
     """Re-run elevated - inside Windows Terminal if it's installed, so glyphs render."""
     try:
-        app = APP_MODE or (sys.argv[1:2] == ["app"])
         if FROZEN:
             cmd = [sys.executable] + sys.argv[1:]
         else:
-            py = sys.executable
-            py = py.replace("python.exe", "pythonw.exe") if app else py.replace("pythonw.exe", "python.exe")
-            cmd = [py, os.path.abspath(sys.argv[0])] + sys.argv[1:]
+            cmd = [sys.executable.replace("pythonw.exe", "python.exe"),
+                   os.path.abspath(sys.argv[0])] + sys.argv[1:]
         cwd = os.path.dirname(cmd[0] if FROZEN else cmd[1])
         shell = ctypes.windll.shell32.ShellExecuteW
         reset_frozen_env()                 # ShellExecute passes our environment on
-        wt = None if app else shutil.which("wt.exe")
+        wt = shutil.which("wt.exe")
         if wt:
             params = subprocess.list2cmdline(["-w", "new", "-d", cwd] + cmd)
             if shell(None, "runas", wt, params, cwd, 1) > 32:
@@ -3644,10 +2680,7 @@ def mode_install():
 
 
 def mode_help():
-    rows = [("vpn", "connect Ivanti if needed, then add routes (terminal or app, your choice)"),
-            ("vpn app", "open the window + tray app"),
-            ("vpn terminal", "connect in the terminal, whatever your choice"),
-            ("vpn style", "choose what `vpn` opens:  vpn style app | terminal"),
+    rows = [("vpn", "connect Ivanti if needed, then add routes"),
             ("vpn watch", "connect, then keep watching and auto-reconnect"),
             ("vpn routes", "only add routes"),
             ("vpn off", "remove the routes"),
@@ -3665,7 +2698,7 @@ def mode_help():
 MODES = {"connect": "connect + split-tunnel", "watch": "connect + watch & auto-reconnect", "routes": "split-tunnel only",
          "off": "remove routes", "setup": "save TOTP secret", "inspect": "inspect Ivanti",
          "profile": "choose Ivanti connection", "install": "create Win+R launchers",
-         "update": "update from GitHub", "style": "terminal or app",
+         "update": "update from GitHub",
          "help": "help"}
 
 
@@ -3742,77 +2775,31 @@ def maybe_move_to_terminal(mode):
     os._exit(0)
 
 
-def ask_style():
-    """First interactive run: terminal or app? Remembered; `vpn style …` changes it."""
-    if not msvcrt or "style" in load_settings():
-        return "terminal"
-    q = f"{fg(ACCENT)}?{RESET} How should VPN Tool look?  {BOLD}[T]{RESET}erminal (this)  ·  {BOLD}[A]{RESET}pp (window + tray icon)"
-    end = time.time() + 20
-    pick = "terminal"
-    while time.time() < end:
-        out(f"\r{q} {fg(GREY)}(terminal in {int(end - time.time()) + 1}s){RESET}{CLR}", end="")
-        if msvcrt.kbhit():
-            ch = msvcrt.getwch().lower()
-            if ch in ("t", "\r"):
-                break
-            if ch == "a":
-                pick = "app"
-                break
-        time.sleep(0.1)
-    out("\n")
-    save_settings(style=pick)
-    say(f"Saved: {pick}. Change it any time with  vpn style app  or  vpn style terminal.", GREY, ACCENT)
-    return pick
-
-
-def mode_style(args):
-    pick = (args[1] if len(args) > 1 else "").lower()
-    if pick not in ("app", "terminal"):
-        cur = load_settings().get("style", "terminal")
-        say(f"Current look: {cur}.  Use  vpn style app  or  vpn style terminal.", WHITE, ACCENT)
-        out()
-        return
-    save_settings(style=pick)
-    say(f"Saved: `vpn` now opens the {'app (window + tray icon)' if pick == 'app' else 'terminal view'}.",
-        WHITE, GREEN)
-    out()
-
-
 def main():
     args = [a.strip().lower().lstrip("/") for a in sys.argv[1:]]
     stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
-
-    # the windowed build (VPNTool.exe) and `vpn app` open the app
-    if (APP_BUILD and (not args or args[0] in ("app", "connect"))) or (args[:1] == ["app"]):
-        run_app(autostart="--autostart" in args)
-        return
-
     if any(a in DELETE_FLAGS or "/" + a in DELETE_FLAGS for a in args) or \
             any(h in stem for h in DELETE_NAME_HINTS):
         mode = "off"
     else:
         mode = args[0] if args else "connect"
-        if mode == "terminal":                  # connect in the terminal, whatever the style
+        if mode in ("app", "terminal"):          # from the app test versions: just connect here
             mode = "connect"
         elif mode not in MODES:
             mode = "help"
-        elif not args and load_settings().get("style") == "app":
-            launch_app_and_exit()               # exits; if it couldn't, carry on in the terminal
 
     maybe_move_to_terminal(mode)
     clear_screen()
     welcome(MODES[mode])
     if mode == "connect":
         offer_install()
-        if not args and ask_style() == "app":
-            launch_app_and_exit()
     if VT and mode in ("connect", "watch", "routes", "off"):
         out(CURSOR_HIDE, end="")   # hide cursor while animating
 
     try:
         {"connect": mode_connect, "watch": lambda: mode_connect(watch=True), "routes": lambda: mode_connect(routes_only=True),
          "off": mode_off, "setup": mode_setup, "profile": mode_profile, "install": mode_install, "update": mode_update, "inspect": mode_inspect,
-         "style": lambda: mode_style(args), "help": mode_help}[mode]()
+         "help": mode_help}[mode]()
     except KeyboardInterrupt:
         if Step.current and not Step.current.done:
             Step.current.fail("Cancelled")

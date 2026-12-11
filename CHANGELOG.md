@@ -2,6 +2,11 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.9] - 2026-12-12
+- Back to the terminal-only tool: the window/tray app (.6–.8) is removed for now (slow to start)
+- Kept: Ivanti's New-UX window is never minimized (Windows suspends it and the tool couldn't read it)
+- `vpn app` / `vpn terminal` left over from the test versions now simply connect
+
 ## [20261212.8] - 2026-12-12
 - App: no leftover black console window when started from `vpn.exe`; `vpn app` in a shell gives the prompt back
 - App: Recent shows events from the very start
