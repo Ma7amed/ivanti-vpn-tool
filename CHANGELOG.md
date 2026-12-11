@@ -2,6 +2,11 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.17] - 2026-12-12
+- Asks for the TOTP secret at the start when none is saved - also when the VPN is already connected
+- Watch mode never stops to ask questions: a missing secret stops watching with a clear message
+- When watching gives up, the window stays open (press any key) instead of closing by itself
+
 ## [20261212.16] - 2026-12-12
 - The downloaded `vpn.exe` offers the Win+R setup whenever it isn't actually installed (before: only once per PC, even if the files were deleted later). Say No and it won't ask again
 

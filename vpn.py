@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.16"
+TOOL_VERSION = "20261212.17"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -454,6 +454,7 @@ class StepFailed(Exception):
     pass
 
 
+WATCHING = False                    # True inside watch mode: never stop to ask questions
 STATS = {"tokens_sent": 0}        # every TOTP code typed into Ivanti this run
 
 
@@ -732,7 +733,10 @@ def fmt_dur(sec: float) -> str:
 
 
 def watch_loop(nif):
-    """Stay open: re-check every WATCH_INTERVAL s, reconnect + re-route when needed."""
+    """Stay open: re-check every WATCH_INTERVAL s, reconnect + re-route when needed.
+    Returns True when you stopped it (Esc), False when it gave up."""
+    global WATCHING
+    WATCHING = True
     say(f"Watching the VPN · checks every {WATCH_INTERVAL}s", WHITE, ACCENT)
     if not DASH:
         out()
@@ -779,7 +783,7 @@ def watch_loop(nif):
             if DASH:
                 DASH.set_row("Watch", GREY, "stopped")
                 DASH.idle = ""
-            return
+            return True
         if time.time() < next_check:
             time.sleep(0.12)
             continue
@@ -822,11 +826,16 @@ def watch_loop(nif):
 
                 # ---- failed: protect the account before trying again
                 fails += 1
+                no_secret = False
+                with contextlib.suppress(Exception):
+                    no_secret = not totp_secret()
                 state = "disconnected"
                 if STATS["tokens_sent"] > tokens_before:
                     token_fails.append(time.time())
                 token_fails[:] = [t for t in token_fails if time.time() - t < 3600]
-                if len(token_fails) >= WATCH_MAX_TOKEN_FAILS:
+                if no_secret:
+                    stop_reason = "no TOTP secret saved - run  vpn setup"
+                elif len(token_fails) >= WATCH_MAX_TOKEN_FAILS:
                     stop_reason = (f"{len(token_fails)} logins with a code failed within an hour - "
                                    "stopped so your account doesn't get locked")
                 elif fails >= WATCH_MAX_FAILS:
@@ -842,7 +851,7 @@ def watch_loop(nif):
                 if DASH:
                     DASH.set_row("Watch", RED, "stopped - " + stop_reason)
                     DASH.idle = ""
-                return
+                return False
 
             # ---- VPN up: are our routes still right? (Wi-Fi change, Ivanti reset them...)
             ifs = internet_interfaces()
@@ -871,11 +880,12 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
     say(summary, WHITE if ok else RED, GREEN if ok else RED)
     if not DASH:
         out()
-    if ok and watch_nif is not None and (watch or ask_watch()):
-        watch_loop(watch_nif)
-        took = time.perf_counter() - started
-    end = time.time() + FINAL_DELAY_SECONDS
     kept = False
+    if ok and watch_nif is not None and (watch or ask_watch()):
+        if watch_loop(watch_nif) is False:
+            ok, kept = False, True                    # gave up: stay open so you can read why
+        took = time.perf_counter() - started
+    end = 0 if kept else time.time() + FINAL_DELAY_SECONDS
     while time.time() < end:
         left = int(end - time.time()) + 1
         prompt_line(f"{fg(GREY)}  {fmt_dur(took)} · closing in {left}s · any key to keep open{RESET}")
@@ -884,6 +894,9 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
             break
         time.sleep(0.1)
     if kept and msvcrt:
+        with contextlib.suppress(Exception):
+            while msvcrt.kbhit():
+                msvcrt.getwch()                       # ignore keys pressed earlier
         prompt_line(f"{fg(GREY)}  {fmt_dur(took)} · press any key to exit{RESET}")
         msvcrt.getwch()
     stop_dash()
@@ -1382,6 +1395,22 @@ def ask_secret(step: Step) -> str:
         step.resume()
     step.note("TOTP secret saved to Windows Credential Manager")
     return secret
+
+
+def ensure_secret():
+    """Ask for the TOTP secret up front if none is saved - also when the VPN is already
+    connected, so a later reconnect (watch mode) never stops to ask."""
+    try:
+        if totp_secret():
+            return
+    except Exception:
+        return
+    s = Step("Setup", "TOTP secret", "Waiting")
+    try:
+        ask_secret(s)
+        s.ok("TOTP secret saved")
+    except StepFailed as e:
+        s.fail(str(e))
 
 
 def ensure_pulse_service(step: Step):
@@ -1926,7 +1955,11 @@ def connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
 
 def _connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
     max_tries = max_tries or MAX_TOKEN_TRIES
-    secret = totp_secret() or ask_secret(step)
+    secret = totp_secret()
+    if not secret:
+        if WATCHING:
+            raise StepFailed("no TOTP secret saved (Credential Manager) - run  vpn setup")
+        secret = ask_secret(step)
 
     step.update("loading UI automation")
     _iuia()
@@ -2485,6 +2518,8 @@ def mode_connect(routes_only=False, watch=False):
     log(f"===== vpn {'routes' if routes_only else 'watch' if watch else 'connect'} started =====")
     if not routes_only and not ensure_packages(["pywinauto", "pyotp", "keyring"]):
         finish(False, t0, "Missing Python packages.")
+    if not routes_only:
+        ensure_secret()
     pre = None
     if not routes_only and ROUTES_BEFORE_CONNECT and not tunnel_adapter():
         pre = step_routes(why="adding routes before connecting, so internet keeps working when the tunnel comes up")
