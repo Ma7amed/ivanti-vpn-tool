@@ -49,7 +49,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.6"
+TOOL_VERSION = "20261212.7"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -107,8 +107,8 @@ CONNSTORE_CANDIDATES = [     # where Ivanti keeps its connection list
 ]
 SETTINGS_FILE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "VPNTool", "vpn_settings.json")
 FROZEN = getattr(sys, "frozen", False)          # True when running as a built .exe
-APP_BUILD = FROZEN and sys.stdout is None        # VPNTool.exe (windowed build, no console)
 CLI_ASSET, APP_ASSET = "vpn.exe", "VPNTool.exe"  # release file names
+APP_BUILD = FROZEN and os.path.basename(sys.executable).lower() == APP_ASSET.lower()  # the app exe
 PACKAGES = {"pywinauto": "pywinauto", "pyotp": "pyotp", "keyring": "keyring",   # module -> pip name
             "pystray": "pystray", "PIL": "pillow"}
 PIP_EXTRA_ARGS = []         # e.g. ["--proxy", "http://proxy.company.com:8080"]
@@ -1670,7 +1670,14 @@ def classic_windows():
 
 
 def find_newux_hwnd():
-    return ctypes.windll.user32.FindWindowW("ApplicationFrameWindow", MAIN_TITLE) or 0
+    """The New-UX window. If it is minimized Windows suspends it and its controls vanish,
+    so restore it first - without taking the keyboard."""
+    user32 = ctypes.windll.user32
+    h = user32.FindWindowW("ApplicationFrameWindow", MAIN_TITLE) or 0
+    if h and user32.IsIconic(h):
+        user32.ShowWindow(h, 4)                  # SW_SHOWNOACTIVATE
+        time.sleep(0.8)                          # let the app wake up
+    return h
 
 
 def find_newux():
@@ -1800,11 +1807,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
             raise KeyboardInterrupt
         adapter = tunnel_adapter()
         if adapter:
-            if MINIMIZE_IVANTI:
-                h = find_newux_hwnd()
-                if h:
-                    ctypes.windll.user32.ShowWindow(h, 7)     # SW_SHOWMINNOACTIVE
-            return adapter
+            return adapter              # New-UX stays as it is: minimized it gets suspended
         try:
             hwnd = find_newux_hwnd()
             if not hwnd:
@@ -2457,12 +2460,10 @@ class VpnApp:
     # ------------------------------------------------------------- building
     def _build(self):
         tk = self.tk
-        with contextlib.suppress(Exception):
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
         r = self.root = tk.Tk()
         r.title("VPN Tool")
         r.configure(bg=self.BG)
-        r.resizable(False, False)
+        r.resizable(True, True)
         self.scale = r.winfo_fpixels("1i") / 96
         with contextlib.suppress(Exception):
             from PIL import ImageTk
@@ -2502,16 +2503,11 @@ class VpnApp:
                                 pady=self.S(10), bg=self.YEL, fg=self.YEL_TXT)
         self.primary.pack(side="left", fill="x", expand=True)
         self.primary.bind("<Button-1>", lambda e: self.on_primary())
-        self.prof_var = tk.StringVar(value=self.profile)
-        opts = self.profiles or [self.profile]
-        self.prof_menu = tk.OptionMenu(btns, self.prof_var, *opts, command=self.on_profile)
-        self.prof_menu.configure(bg=self.BG, fg=self.TXT, activebackground=self.LINE,
-                                 activeforeground=self.TXT, highlightthickness=1,
-                                 highlightbackground=self.LINE, relief="flat", font=self.f_body,
-                                 bd=0, padx=self.S(12), pady=self.S(9), indicatoron=True)
-        self.prof_menu["menu"].configure(bg=self.CARD, fg=self.TXT, activebackground=self.LINE,
-                                         font=self.f_body, bd=0)
-        self.prof_menu.pack(side="left", padx=(self.S(10), 0))
+        self.prof_btn = tk.Label(btns, text=f"{self.profile}  ▾", font=self.f_body, cursor="hand2",
+                                 bg=self.BG, fg=self.TXT, padx=self.S(14), pady=self.S(10),
+                                 highlightthickness=1, highlightbackground=self.LINE)
+        self.prof_btn.pack(side="left", padx=(self.S(10), 0))
+        self.prof_btn.bind("<Button-1>", self._pick_profile)
 
         # --- status rows
         rows = self._card(outer, pady=self.S(6))
@@ -2546,11 +2542,11 @@ class VpnApp:
         lk.pack(side="right")
         lk.bind("<Button-1>", lambda e: self.open_log())
         box = tk.Frame(outer, bg=self.LOG, highlightthickness=1, highlightbackground="#26262b")
-        box.pack(fill="x")
+        box.pack(fill="both", expand=True)
         self.log_text = tk.Text(box, height=7, width=52, bg=self.LOG, fg="#c9c9d1", bd=0,
                                 font=self.f_mono, padx=self.S(12), pady=self.S(8), wrap="word",
                                 highlightthickness=0, cursor="arrow")
-        self.log_text.pack(fill="both")
+        self.log_text.pack(fill="both", expand=True)
         for name, col in (("ok", self.C_OK), ("warn", self.C_WARN), ("bad", self.C_BAD),
                           ("off", self.C_OFF), ("time", self.MUTED)):
             self.log_text.tag_configure(name, foreground=col)
@@ -2569,9 +2565,12 @@ class VpnApp:
         up.pack(side="right")
         up.bind("<Button-1>", lambda e: self.run("update"))
         self.root.update_idletasks()
+        self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
         self._dark_titlebar()
         self._set_switch(self.sw_watch, self.watch_on)
-        self._set_switch(self.sw_start, startup_task_exists())
+        self._set_switch(self.sw_start, False)
+        threading.Thread(target=lambda: self.ui.put(
+            lambda on=startup_task_exists(): self._set_switch(self.sw_start, on)), daemon=True).start()
 
     def S(self, px):
         return int(round(px * self.scale))
@@ -2783,6 +2782,17 @@ class VpnApp:
     def on_profile(self, value):
         self.profile = value
         save_settings(profile=value)
+        self.prof_btn.configure(text=f"{value}  ▾")
+
+    def _pick_profile(self, _e=None):
+        m = self.tk.Menu(self.root, tearoff=0, bg=self.CARD, fg=self.TXT, activebackground=self.LINE,
+                         activeforeground=self.TXT, font=self.f_body, bd=0)
+        for n in (self.profiles or [self.profile]):
+            m.add_command(label=("✓  " if n == self.profile else "     ") + n,
+                          command=lambda n=n: self.on_profile(n))
+        x = self.prof_btn.winfo_rootx()
+        y = self.prof_btn.winfo_rooty() + self.prof_btn.winfo_height()
+        m.tk_popup(x, y)
 
     def on_watch_toggle(self):
         self.watch_on = not self.watch_on
@@ -2916,7 +2926,11 @@ class VpnApp:
                 self.model.act = None
                 self.op = None
                 self.watch_stop.clear()
-                self.connected = bool(tunnel_adapter())
+                a = tunnel_adapter()
+                self.connected = bool(a)
+                if op != "status":
+                    self.model.set_row("VPN", GREEN if a else GREY,
+                                       f"Connected · {a}" if a else "Not connected")
 
     def _op_status(self):
         m = self.model
@@ -3035,13 +3049,44 @@ def install_app_copy():
         return False, f"Install failed: {e}"
 
 
+def set_dpi_aware():
+    """Draw sharply on high-DPI screens (must run before the first window)."""
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))   # per-monitor v2
+        return
+    except Exception:
+        pass
+    for fn in (lambda: ctypes.windll.shcore.SetProcessDpiAwareness(2),
+               lambda: ctypes.windll.user32.SetProcessDPIAware()):
+        with contextlib.suppress(Exception):
+            fn()
+            return
+
+
+def install_crash_log():
+    """Any crash in the app (main thread, engine thread, Tk callbacks) goes to vpn.log."""
+    import traceback
+
+    def dump(kind, et, ev, tb):
+        log(f"CRASH ({kind}): " + "".join(traceback.format_exception(et, ev, tb)).replace("\n", " | "))
+    sys.excepthook = lambda et, ev, tb: dump("main", et, ev, tb)
+    threading.excepthook = lambda a: dump(f"thread {a.thread.name if a.thread else '?'}",
+                                          a.exc_type, a.exc_value, a.exc_traceback)
+
+
 def run_app(autostart=False):
     """Start the window + tray app (needs admin, like the terminal version)."""
     global APP_MODE, APP_UI, DASH
-    if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    set_dpi_aware()                              # before ANY window exists, or Windows blurs it
+    for name in ("stdout", "stderr"):
+        st = getattr(sys, name)
+        try:
+            ok = st is not None and st.fileno() >= 0
+        except Exception:
+            ok = False
+        if not ok:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+    install_crash_log()
     APP_MODE = True
     if not is_admin():
         if relaunch_as_admin():
@@ -3058,28 +3103,42 @@ def run_app(autostart=False):
         ctypes.windll.user32.MessageBoxW(0, "Couldn't install pystray / pillow - see the log.",
                                          "VPN Tool", 0x10)
         sys.exit(1)
-    log(f"===== app v{TOOL_VERSION} started =====")
-    app = VpnApp(autostart=autostart)
-    APP_UI = app
-    DASH = app.model
-    app.mainloop()
+    log(f"===== app v{TOOL_VERSION} started ({'exe' if FROZEN else 'script'}) =====")
+    try:
+        app = VpnApp(autostart=autostart)
+        APP_UI = app
+        DASH = app.model
+        app.root.report_callback_exception = lambda et, ev, tb: sys.excepthook(et, ev, tb)
+        app.mainloop()
+    except Exception:
+        sys.excepthook(*sys.exc_info())
+        with contextlib.suppress(Exception):
+            ctypes.windll.user32.MessageBoxW(0, f"VPN Tool stopped because of an error.\n"
+                                                f"Details are in {LOG_FILE}", "VPN Tool", 0x10)
     _ = mutex
 
 
+DETACHED = 0x00000008 | 0x00000200      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+
 def launch_app_and_exit():
-    """`vpn` with style=app: start the app (separate exe if installed) and leave."""
+    """`vpn` with style=app: start the app as its own process WITHOUT a console (so closing
+    this terminal can't kill it), then leave. Uses VPNTool.exe if installed, else this exe."""
     cands = [os.path.join(app_install_dir(), APP_ASSET),
              os.path.join(os.path.dirname(os.path.abspath(sys.executable)), APP_ASSET)]
     exe = next((c for c in cands if FROZEN and os.path.exists(c)), None)
     reset_frozen_env()
     try:
         if exe:
-            subprocess.Popen([exe, "app"], close_fds=True)
+            cmd = [exe, "app"]
         elif FROZEN:
-            return False                       # only vpn.exe here: run the app in this process
+            cmd = [sys.executable, "app"]      # vpn.exe itself, started with no console
         else:
-            subprocess.Popen(_self_command(["app"]), close_fds=True)
-    except Exception:
+            cmd = _self_command(["app"])       # pythonw
+        subprocess.Popen(cmd, close_fds=True, creationflags=DETACHED,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        log(f"couldn't start the app: {e}")
         return False
     os._exit(0)
 
@@ -3700,9 +3759,7 @@ def main():
         elif mode not in MODES:
             mode = "help"
         elif not args and load_settings().get("style") == "app":
-            if launch_app_and_exit() is False:  # only vpn.exe on this PC: run the app right here
-                run_app()
-                return
+            launch_app_and_exit()               # exits; if it couldn't, carry on in the terminal
 
     maybe_move_to_terminal(mode)
     clear_screen()
@@ -3710,9 +3767,7 @@ def main():
     if mode == "connect":
         offer_install()
         if not args and ask_style() == "app":
-            if launch_app_and_exit() is False:
-                run_app()
-                return
+            launch_app_and_exit()
     if VT and mode in ("connect", "watch", "routes", "off"):
         out(CURSOR_HIDE, end="")   # hide cursor while animating
 

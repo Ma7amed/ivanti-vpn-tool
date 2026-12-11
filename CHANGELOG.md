@@ -2,6 +2,12 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.7] - 2026-12-12
+- App: runs as its own process (closing a terminal no longer closes it)
+- App: sharp on high-DPI screens, resizable window, cleaner connection picker
+- App: VPN row always shows the real state after an action; crashes are written to vpn.log
+- New-UX: the Ivanti window is no longer minimized (Windows suspends it and the tool couldn't read it)
+
 ## [20261212.6] - 2026-12-12
 - **New: VPN Tool app** — a window + tray icon version (`VPNTool.exe`, or `vpn app`) next to the terminal one
 - Choose what `vpn` opens: `vpn style app` / `vpn style terminal` (asked once on first run)
