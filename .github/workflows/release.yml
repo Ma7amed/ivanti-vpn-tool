@@ -25,12 +25,25 @@ jobs:
           $v = (Select-String -Path vpn.py -Pattern '^TOOL_VERSION\s*=\s*"(\d+(?:\.\d+)?)"').Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != TOOL_VERSION v$v" }
 
+      - name: Build the Win+R launcher (tiny C program)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            choco install mingw -y --no-progress
+            $env:PATH = "C:\ProgramData\mingw64\mingw64\bin;$env:PATH"
+          }
+          Push-Location launcher
+          windres vpnlauncher.rc -O coff -o res.o
+          gcc -O2 -s -municode -mwindows -o ..\vpnlauncher.exe vpnlauncher.c res.o -lshell32
+          Pop-Location
+          if (-not (Test-Path vpnlauncher.exe)) { throw "launcher build failed" }
+
       - name: Build vpn.exe
         run: |
           python -m pip install --upgrade pip
           pip install "pyinstaller>=6" -r requirements.txt
           python -c "from pywinauto.uia_defines import IUIA; IUIA(); import comtypes.gen.UIAutomationClient; print('UI Automation helper generated')"
-          pyinstaller --noconfirm --onefile --console --hide-console hide-early --name vpn --uac-admin --icon docs/icon.ico --collect-all pywinauto --collect-all comtypes --collect-all keyring --hidden-import comtypes.gen.UIAutomationClient vpn.py
+          pyinstaller --noconfirm --onefile --console --name vpn --uac-admin --icon docs/icon.ico --collect-all pywinauto --collect-all comtypes --collect-all keyring --hidden-import comtypes.gen.UIAutomationClient --add-binary "vpnlauncher.exe;." --add-data "vpn.py;." vpn.py
 
       - name: Release notes from CHANGELOG
         shell: pwsh

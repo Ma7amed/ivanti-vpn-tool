@@ -53,6 +53,14 @@ Connecting to an Ivanti (Pulse Secure) VPN that uses a one-time code usually mea
 2. Double-click it. It asks **"Set up Win+R → vpn?"** — press **Y**.
 3. Done: from now on press `Win + R`, type **`vpn`**, press Enter. You can delete the downloaded copy.
 
+What the setup puts on your PC:
+
+| | |
+|---|---|
+| `vpn.exe`, `vpnoff.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps` | a tiny launcher (35 KB) — opens the tool **straight in Windows Terminal** as administrator, no black console window |
+| `%LOCALAPPDATA%\VPNTool\vpn.py` | if you have **Python 3.8+**: the tool runs with your Python — the fastest start (packages are installed once) |
+| `%LOCALAPPDATA%\VPNTool\vpn-core.exe` | if you don't have Python: a copy of `vpn.exe` |
+
 ### Option B — Python script (for people who prefer the source)
 
 1. Download **`vpn.py`** from the [latest release](https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest) (under *Assets*) into a folder you keep, e.g. `C:\Tools\vpn`.

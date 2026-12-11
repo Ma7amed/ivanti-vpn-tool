@@ -27,6 +27,7 @@ import getpass
 import importlib.util
 import json
 import ipaddress
+import glob
 import os
 import random
 import shutil
@@ -45,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.11"
+TOOL_VERSION = "20261212.12"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2322,7 +2323,7 @@ def mode_update():
             return
         for line in changes_since(TOOL_VERSION)[:12]:
             s.note(line)
-        if os.path.dirname(os.path.abspath(sys.executable)).lower() == winr_dir().lower():
+        if running_installed():
             save_settings(installed_version=ver)
         s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as vpn.exe.old")
         out()
@@ -2351,6 +2352,8 @@ def mode_update():
         return
     for line in changes_since(TOOL_VERSION)[:12]:
         s.note(line)
+    if running_installed():
+        save_settings(installed_version=ver)
     s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version saved as vpn.py.bak")
     out()
 
@@ -2602,8 +2605,110 @@ def find_old_install():
     return found
 
 
+def tool_home():
+    return os.path.join(os.environ.get("LOCALAPPDATA", ""), "VPNTool")
+
+
+def bundled(name):
+    """A file packed inside vpn.exe (the launcher, vpn.py)."""
+    p = os.path.join(getattr(sys, "_MEIPASS", ""), name)
+    return p if FROZEN and os.path.isfile(p) else None
+
+
+def clean_env():
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("_PYI") or k in ("_MEIPASS2", "_MEIPASS", "PYTHONHOME", "PYTHONPATH"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def find_python():
+    """A real Python 3.8+ on this PC (not the Microsoft Store placeholder), or None."""
+    tries = []
+    if shutil.which("py"):
+        tries.append([shutil.which("py"), "-3"])
+    for name in ("python.exe", "python3.exe"):
+        w = shutil.which(name)
+        if w and "windowsapps" not in w.lower():
+            tries.append([w])
+    for pat in (r"%LOCALAPPDATA%\Programs\Python\Python3*\python.exe",
+                r"%ProgramFiles%\Python3*\python.exe"):
+        tries += [[x] for x in sorted(glob.glob(os.path.expandvars(pat)), reverse=True)]
+    for t in tries:
+        try:
+            r = subprocess.run(t + ["-c", "import sys; assert sys.version_info >= (3, 8); print(sys.executable)"],
+                               capture_output=True, text=True, timeout=20, env=clean_env(),
+                               creationflags=CREATE_NO_WINDOW)
+            exe = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ""
+            if exe and os.path.isfile(exe) and "windowsapps" not in exe.lower():
+                return exe.replace("pythonw.exe", "python.exe")
+        except Exception:
+            continue
+    return None
+
+
+def _replace_file(src, dest):
+    """Copy src over dest even if dest is running (rename it to .old first)."""
+    if os.path.exists(dest):
+        old = dest + ".old"
+        with contextlib.suppress(OSError):
+            os.remove(old)
+        with contextlib.suppress(OSError):
+            os.replace(dest, old)
+    shutil.copy2(src, dest)
+
+
+def install_fast(s, target):
+    """vpn.exe install: Win+R gets the tiny launcher (opens Windows Terminal directly, no
+    black window). It runs vpn.py with your Python when you have one (fast start),
+    otherwise a copy of this exe. Returns True when done."""
+    launcher, script = bundled("vpnlauncher.exe"), bundled("vpn.py")
+    if not launcher:
+        return False                                 # old-style build: caller copies the exe
+    home = tool_home()
+    os.makedirs(home, exist_ok=True)
+    prog, arg, kind = None, "", "exe"
+    py = find_python() if script else None
+    if py:
+        s.note(f"Python found: {py}")
+        s.update("installing pywinauto, pyotp, keyring for it (one time)")
+        r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q",
+                            *PIP_EXTRA_ARGS, "pywinauto", "pyotp", "keyring"],
+                           capture_output=True, text=True, env=clean_env(), creationflags=CREATE_NO_WINDOW)
+        if r.returncode == 0:
+            s.update("preparing UI automation (one time)")
+            subprocess.run([py, "-c", "from pywinauto.uia_defines import IUIA; IUIA()"],
+                           capture_output=True, env=clean_env(), timeout=180, creationflags=CREATE_NO_WINDOW)
+            dest = os.path.join(home, "vpn.py")
+            if os.path.exists(dest):
+                with contextlib.suppress(OSError):
+                    shutil.copy2(dest, dest + ".bak")
+            shutil.copy2(script, dest)
+            prog, arg, kind = py, dest, "python"
+            s.note(f"vpn.py  →  {dest}  (runs with your Python: fast start)")
+        else:
+            err = (r.stderr or r.stdout).strip().splitlines()
+            s.note("pip failed (" + (err[-1] if err else "?") + ") - using the exe instead", YELLOW)
+    if not prog:
+        dest = os.path.join(home, "vpn-core.exe")
+        if os.path.abspath(sys.executable).lower() != dest.lower():
+            _replace_file(sys.executable, dest)
+        prog = dest
+        s.note(f"vpn.exe  →  {dest}")
+    with open(os.path.join(home, "launch.txt"), "w", encoding="utf-8", newline="\r\n") as f:
+        f.write(prog + "\n" + arg + "\n")
+    for name in ("vpn.exe", "vpnoff.exe"):
+        _replace_file(launcher, os.path.join(target, name))
+    for name in ("vpn.cmd", "vpnoff.cmd"):                 # old launchers would get in the way
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(target, name))
+    s.note("vpn.exe, vpnoff.exe  →  Win+R launcher (opens Windows Terminal directly)")
+    save_settings(installed_version=TOOL_VERSION, install_kind=kind)
+    return True
+
+
 def mode_install():
-    """Create vpn.cmd / vpnoff.cmd so Win+R → vpn runs this script."""
+    """Create the Win+R launchers (vpn, vpnoff)."""
     s = Step("Install", "Win+R launchers", "Installing")
     target = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
     if not os.path.isdir(target):
@@ -2646,7 +2751,9 @@ def mode_install():
 
     # ---- write the launchers
     try:
-        if FROZEN:
+        if FROZEN and install_fast(s, target):
+            pass
+        elif FROZEN:
             # the exe itself goes into the Win+R folder; vpnoff.cmd calls it with "off"
             dest = os.path.join(target, "vpn.exe")
             if os.path.abspath(sys.executable).lower() != dest.lower():
@@ -2658,6 +2765,10 @@ def mode_install():
             s.note("vpnoff.cmd  →  vpn.exe off")
             with contextlib.suppress(OSError):          # an old vpn.cmd would win over vpn.exe
                 os.remove(os.path.join(target, "vpn.cmd"))
+        elif running_installed() and os.path.exists(os.path.join(tool_home(), "launch.txt")):
+            s.ok("already set up - Win+R → vpn runs this copy")
+            out()
+            return
         else:
             py = sys.executable.replace("pythonw.exe", "python.exe")
             script = os.path.abspath(sys.argv[0])
@@ -2712,32 +2823,33 @@ def winr_dir():
 
 
 def note_installed_version():
-    """The installed copy (the one Win+R starts) remembers its version, so a newer
-    downloaded vpn.exe can tell it's newer."""
-    if FROZEN and os.path.dirname(os.path.abspath(sys.executable)).lower() == winr_dir().lower():
-        if load_settings().get("installed_version") != TOOL_VERSION:
-            save_settings(installed_version=TOOL_VERSION)
+    """The installed copy remembers its version, so a newer downloaded vpn.exe can tell."""
+    if running_installed() and load_settings().get("installed_version") != TOOL_VERSION:
+        save_settings(installed_version=TOOL_VERSION)
+
+
+def running_installed():
+    here = os.path.dirname(os.path.abspath(sys.executable if FROZEN else sys.argv[0])).lower()
+    return here in (winr_dir().lower(), tool_home().lower())
 
 
 def offer_replace_installed():
     """vpn.exe run from Downloads (or anywhere) while an installed copy exists:
-    if this one is newer, offer to replace the installed copy with it."""
-    if not (FROZEN and msvcrt) or not load_settings().get("install_offered"):
-        return                                   # first time: offer_install() handles it
-    target = winr_dir()
-    if os.path.dirname(os.path.abspath(sys.executable)).lower() == target.lower():
-        return                                   # this IS the installed copy
-    dest = os.path.join(target, "vpn.exe")
-    if not os.path.exists(dest):
+    if this one is newer (or the old-style install), offer to update the installed copy."""
+    if not (FROZEN and msvcrt) or not load_settings().get("install_offered") or running_installed():
         return
-    inst = load_settings().get("installed_version")
-    if inst and ver_key(inst) >= ver_key(TOOL_VERSION):
+    if not os.path.exists(os.path.join(winr_dir(), "vpn.exe")):
+        return
+    st = load_settings()
+    inst = st.get("installed_version")
+    new_style = os.path.exists(os.path.join(tool_home(), "launch.txt"))
+    if new_style and inst and ver_key(inst) >= ver_key(TOOL_VERSION):
         if ver_key(inst) > ver_key(TOOL_VERSION):
             say(f"Note: your installed copy (v{inst}) is newer than this one (v{TOOL_VERSION}).", GREY, GREY)
         return
     have = f"v{inst}" if inst else "an older version"
     q = (f"{fg(ACCENT)}?{RESET} Your Win+R copy is {have}. "
-         f"Replace it with this {BOLD}v{TOOL_VERSION}{RESET}?")
+         f"Update it to this {BOLD}v{TOOL_VERSION}{RESET}?")
     end = time.time() + 20
     ans = "y"
     while time.time() < end:
@@ -2749,28 +2861,15 @@ def offer_replace_installed():
                 break
         time.sleep(0.1)
     out("\n")
-    if ans != "y":
-        return
-    try:
-        old = dest + ".old"
-        with contextlib.suppress(OSError):
-            os.remove(old)
-        os.replace(dest, old)                    # works even if the old copy is running
-        shutil.copy2(sys.executable, dest)
-        save_settings(installed_version=TOOL_VERSION)
-        say(f"Updated: Win+R → vpn now starts v{TOOL_VERSION}. You can delete the downloaded copy.",
-            WHITE, GREEN)
-    except Exception as e:
-        say(f"Couldn't replace the installed copy: {e}", RED)
-    out()
+    if ans == "y":
+        mode_install()
 
 
 def offer_install():
     """vpn.exe started from somewhere else (e.g. Downloads): offer the Win+R setup once."""
     if not (FROZEN and msvcrt) or load_settings().get("install_offered"):
         return
-    target = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
-    if os.path.dirname(os.path.abspath(sys.executable)).lower() == target.lower():
+    if running_installed():
         return
     q = f"{fg(ACCENT)}?{RESET} Set up {BOLD}Win+R → vpn{RESET} so you can start the tool from anywhere?"
     end = time.time() + 30
@@ -2801,19 +2900,6 @@ def reset_frozen_env():
         if k.startswith("_PYI") or k in ("_MEIPASS2", "_MEIPASS"):
             os.environ.pop(k, None)
     os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-
-
-def show_console():
-    """vpn.exe hides the old console the moment it starts (so Win+R doesn't flash a black
-    window before Windows Terminal opens). If we stay in it after all, show it again."""
-    if os.name != "nt" or not FROZEN or os.environ.get("WT_SESSION"):
-        return
-    with contextlib.suppress(Exception):
-        user32 = ctypes.windll.user32
-        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
-        if hwnd and not user32.IsWindowVisible(hwnd):
-            user32.ShowWindow(hwnd, 5)             # SW_SHOW
-            user32.SetForegroundWindow(hwnd)
 
 
 def maybe_move_to_terminal(mode):
@@ -2867,7 +2953,6 @@ def main():
     with contextlib.suppress(Exception):
         note_installed_version()
     maybe_move_to_terminal(mode)
-    show_console()                               # still here: make sure the console is visible
     clear_screen()
     welcome(MODES[mode])
     if mode == "connect":

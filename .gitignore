@@ -14,3 +14,6 @@ vpn_settings.json
 *.log.1
 backup*.txt
 *.pskc
+
+vpnlauncher.exe
+launcher/res.o
