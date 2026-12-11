@@ -49,7 +49,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.7"
+TOOL_VERSION = "20261212.8"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2428,8 +2428,10 @@ class VpnApp:
         import queue
         import tkinter as tk
         self.tk = tk
+        global DASH, APP_UI
         self.model = AppModel()
         self.model.notify = self._notify
+        DASH, APP_UI = self.model, self             # steps report here from the very start
         self.jobs = queue.Queue()                # work for the engine thread
         self.ui = queue.Queue()                  # callables to run on the Tk thread
         self.op = None                           # current engine job name
@@ -2449,6 +2451,7 @@ class VpnApp:
         self._start_tray()
         threading.Thread(target=self._engine, daemon=True).start()
         self.root.after(150, self._refresh)
+        self.model.event(f"VPN Tool v{TOOL_VERSION} started", GREY)
         if autostart:
             self.root.withdraw()
             self.run("connect")
@@ -3049,6 +3052,34 @@ def install_app_copy():
         return False, f"Install failed: {e}"
 
 
+OWN_EXES = {"vpn.exe", "vpntool.exe", "python.exe", "pythonw.exe", "py.exe"}
+
+
+def console_owner():
+    """None = no console; True = a console made just for us (safe to hide/close);
+    False = someone's shell (cmd/PowerShell/Terminal) - leave it alone."""
+    try:
+        k32 = ctypes.windll.kernel32
+        if not k32.GetConsoleWindow():
+            return None
+        pids = (wintypes.DWORD * 32)()
+        n = k32.GetConsoleProcessList(pids, 32)
+        names = {_proc_name(pids[i]).lower() for i in range(min(n, 32))}
+        return not (names - OWN_EXES)
+    except Exception:
+        return None
+
+
+def drop_console():
+    """Hide and leave a console that exists only because vpn.exe is a console program."""
+    with contextlib.suppress(Exception):
+        k32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
+        hwnd = k32.GetConsoleWindow()
+        if hwnd:
+            user32.ShowWindow(hwnd, 0)           # SW_HIDE
+        k32.FreeConsole()
+
+
 def set_dpi_aware():
     """Draw sharply on high-DPI screens (must run before the first window)."""
     try:
@@ -3077,6 +3108,13 @@ def install_crash_log():
 def run_app(autostart=False):
     """Start the window + tray app (needs admin, like the terminal version)."""
     global APP_MODE, APP_UI, DASH
+    owner = console_owner()
+    if owner is False:
+        launch_app_and_exit()                    # typed in a shell: run apart, give the prompt back
+    elif owner:
+        drop_console()                           # a console made just for us: hide and leave it
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     set_dpi_aware()                              # before ANY window exists, or Windows blurs it
     for name in ("stdout", "stderr"):
         st = getattr(sys, name)

@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.8] - 2026-12-12
+- App: no leftover black console window when started from `vpn.exe`; `vpn app` in a shell gives the prompt back
+- App: Recent shows events from the very start
+
 ## [20261212.7] - 2026-12-12
 - App: runs as its own process (closing a terminal no longer closes it)
 - App: sharp on high-DPI screens, resizable window, cleaner connection picker
