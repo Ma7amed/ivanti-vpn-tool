@@ -45,7 +45,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.10"
+TOOL_VERSION = "20261212.11"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2803,6 +2803,19 @@ def reset_frozen_env():
     os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
 
 
+def show_console():
+    """vpn.exe hides the old console the moment it starts (so Win+R doesn't flash a black
+    window before Windows Terminal opens). If we stay in it after all, show it again."""
+    if os.name != "nt" or not FROZEN or os.environ.get("WT_SESSION"):
+        return
+    with contextlib.suppress(Exception):
+        user32 = ctypes.windll.user32
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if hwnd and not user32.IsWindowVisible(hwnd):
+            user32.ShowWindow(hwnd, 5)             # SW_SHOW
+            user32.SetForegroundWindow(hwnd)
+
+
 def maybe_move_to_terminal(mode):
     """vpn.exe is started elevated, and Windows always puts elevated programs in the old
     console (small font, white title bar, scrollbar). If this console was opened just for us
@@ -2854,6 +2867,7 @@ def main():
     with contextlib.suppress(Exception):
         note_installed_version()
     maybe_move_to_terminal(mode)
+    show_console()                               # still here: make sure the console is visible
     clear_screen()
     welcome(MODES[mode])
     if mode == "connect":

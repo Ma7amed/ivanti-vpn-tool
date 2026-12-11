@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.11] - 2026-12-12
+- Win+R → `vpn` no longer shows the empty black console window before Windows Terminal opens (it is hidden at start, and shown again only if the tool stays in it)
+
 ## [20261212.10] - 2026-12-12
 - Faster start of `vpn.exe`: the UI Automation helper is now built into the exe instead of being regenerated on every run
 - Running a newer downloaded `vpn.exe` offers to replace your Win+R copy (download-and-run now updates)
