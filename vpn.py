@@ -45,7 +45,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.4"
+TOOL_VERSION = "20261212.5"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2391,6 +2391,7 @@ def relaunch_as_admin():
                    os.path.abspath(sys.argv[0])] + sys.argv[1:]
         cwd = os.path.dirname(cmd[0] if FROZEN else cmd[1])
         shell = ctypes.windll.shell32.ShellExecuteW
+        reset_frozen_env()                 # ShellExecute passes our environment on
         wt = shutil.which("wt.exe")
         if wt:
             params = subprocess.list2cmdline(["-w", "new", "-d", cwd] + cmd)
@@ -2725,6 +2726,17 @@ def offer_install():
         out()
 
 
+def reset_frozen_env():
+    """Before vpn.exe starts another copy of itself: drop the variables that point to OUR
+    unpack folder (_MEI...), which is deleted when we exit - the new copy must unpack fresh."""
+    if not FROZEN:
+        return
+    for k in list(os.environ):
+        if k.startswith("_PYI") or k in ("_MEIPASS2", "_MEIPASS"):
+            os.environ.pop(k, None)
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
+
 def maybe_move_to_terminal(mode):
     """vpn.exe is started elevated, and Windows always puts elevated programs in the old
     console (small font, white title bar, scrollbar). If this console was opened just for us
@@ -2753,6 +2765,7 @@ def maybe_move_to_terminal(mode):
         cmd = [sys.executable.replace("pythonw.exe", "python.exe"),
                os.path.abspath(sys.argv[0])] + sys.argv[1:]
     try:
+        reset_frozen_env()
         subprocess.Popen([wt, "-w", "new", "--title", "VPN Tool"] + cmd, close_fds=True)
     except Exception:
         return                                     # couldn't start it: just carry on here
