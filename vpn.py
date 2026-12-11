@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.15"
+TOOL_VERSION = "20261212.16"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2888,9 +2888,7 @@ def running_installed():
 def offer_replace_installed():
     """vpn.exe run from Downloads (or anywhere) while an installed copy exists:
     if this one is newer (or the old-style install), offer to update the installed copy."""
-    if not (FROZEN and msvcrt) or not load_settings().get("install_offered") or running_installed():
-        return
-    if not os.path.exists(os.path.join(winr_dir(), "vpn.exe")):
+    if not (FROZEN and msvcrt) or running_installed() or not is_installed():
         return
     st = load_settings()
     inst = st.get("installed_version")
@@ -2917,9 +2915,14 @@ def offer_replace_installed():
         mode_install()
 
 
+def is_installed():
+    return os.path.exists(os.path.join(winr_dir(), "vpn.exe"))
+
+
 def offer_install():
-    """vpn.exe started from somewhere else (e.g. Downloads): offer the Win+R setup once."""
-    if not (FROZEN and msvcrt) or load_settings().get("install_offered"):
+    """vpn.exe started from somewhere else (e.g. Downloads) and Win+R isn't set up:
+    offer it - unless you said No before."""
+    if not (FROZEN and msvcrt) or is_installed() or load_settings().get("install_declined"):
         return
     if running_installed():
         return
@@ -2935,7 +2938,7 @@ def offer_install():
                 break
         time.sleep(0.1)
     out("\n")
-    save_settings(install_offered=True)
+    save_settings(install_offered=True, install_declined=(ans != "y"))
     if ans == "y":
         mode_install()
         say("From now on: press Win+R, type  vpn  and press Enter. You can delete the downloaded copy.",

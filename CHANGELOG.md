@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.16] - 2026-12-12
+- The downloaded `vpn.exe` offers the Win+R setup whenever it isn't actually installed (before: only once per PC, even if the files were deleted later). Say No and it won't ask again
+
 ## [20261212.15] - 2026-12-12
 - New-UX: handles Ivanti's error page with **Retry** (e.g. "User input timeout. (1382)") - presses Retry up to 3 times; never retries token / password errors
 - New-UX: reads the newer details layout ("Status" / "Failed") and reconnects from **Failed**
