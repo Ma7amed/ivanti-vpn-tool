@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`); `vpn update` shows the entries newer than yours.
 
+## [20261212] - 2026-12-12
+- `vpn.exe` installs itself: on the first run it offers to set up Win+R → vpn
+- `vpn install` works for `vpn.exe` too (copies it, creates `vpnoff`, moves old tools aside)
+
 ## [20261211] - 2026-12-11
 - Support for Ivanti's **New-UX** interface (auto-detected, Classic still supported)
 - Much faster: each Ivanti window is read in one call instead of control by control

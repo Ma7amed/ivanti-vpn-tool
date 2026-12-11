@@ -45,7 +45,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261211"
+TOOL_VERSION = "20261212"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2560,9 +2560,6 @@ def find_old_install():
 def mode_install():
     """Create vpn.cmd / vpnoff.cmd so Win+R → vpn runs this script."""
     s = Step("Install", "Win+R launchers", "Installing")
-    if FROZEN:
-        s.skip("not needed for vpn.exe - just copy it into a folder in PATH")
-        return
     target = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
     if not os.path.isdir(target):
         s.fail(f"folder not found: {target}")
@@ -2603,17 +2600,29 @@ def mode_install():
             kept_old = True
 
     # ---- write the launchers
-    py = sys.executable.replace("pythonw.exe", "python.exe")
-    script = os.path.abspath(sys.argv[0])
-    launchers = {"vpn.cmd": "%*", "vpnoff.cmd": "off"}
     try:
-        for name, args in launchers.items():
-            with open(os.path.join(target, name), "w", encoding="ascii", errors="replace") as f:
-                f.write(f'@"{py}" "{script}" {args}\r\n')
-            s.note(f"{name}  →  {script} {'' if args == '%*' else args}".rstrip())
+        if FROZEN:
+            # the exe itself goes into the Win+R folder; vpnoff.cmd calls it with "off"
+            dest = os.path.join(target, "vpn.exe")
+            if os.path.abspath(sys.executable).lower() != dest.lower():
+                shutil.copy2(sys.executable, dest)
+            s.note(f"vpn.exe  →  {dest}")
+            with open(os.path.join(target, "vpnoff.cmd"), "w", encoding="ascii", errors="replace") as f:
+                f.write(f'@"{dest}" off\r\n')
+            s.note("vpnoff.cmd  →  vpn.exe off")
+            with contextlib.suppress(OSError):          # an old vpn.cmd would win over vpn.exe
+                os.remove(os.path.join(target, "vpn.cmd"))
+        else:
+            py = sys.executable.replace("pythonw.exe", "python.exe")
+            script = os.path.abspath(sys.argv[0])
+            for name, args in {"vpn.cmd": "%*", "vpnoff.cmd": "off"}.items():
+                with open(os.path.join(target, name), "w", encoding="ascii", errors="replace") as f:
+                    f.write(f'@"{py}" "{script}" {args}\r\n')
+                s.note(f"{name}  →  {script} {'' if args == '%*' else args}".rstrip())
     except OSError as e:
         s.fail(str(e))
         return
+    save_settings(install_offered=True)
 
     if kept_old:
         s.warn("installed, but the old files in your home folder still win in Win+R")
@@ -2652,6 +2661,33 @@ MODES = {"connect": "connect + split-tunnel", "watch": "connect + watch & auto-r
          "help": "help"}
 
 
+def offer_install():
+    """vpn.exe started from somewhere else (e.g. Downloads): offer the Win+R setup once."""
+    if not (FROZEN and msvcrt) or load_settings().get("install_offered"):
+        return
+    target = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
+    if os.path.dirname(os.path.abspath(sys.executable)).lower() == target.lower():
+        return
+    q = f"{fg(ACCENT)}?{RESET} Set up {BOLD}Win+R → vpn{RESET} so you can start the tool from anywhere?"
+    end = time.time() + 30
+    ans = "y"
+    while time.time() < end:
+        out(f"\r{q} {fg(GREY)}(Y / n · yes in {int(end - time.time()) + 1}s){RESET}{CLR}", end="")
+        if msvcrt.kbhit():
+            ch = msvcrt.getwch().lower()
+            if ch in ("y", "n", "\r"):
+                ans = "n" if ch == "n" else "y"
+                break
+        time.sleep(0.1)
+    out("\n")
+    save_settings(install_offered=True)
+    if ans == "y":
+        mode_install()
+        say("From now on: press Win+R, type  vpn  and press Enter. You can delete the downloaded copy.",
+            WHITE, GREEN)
+        out()
+
+
 def main():
     args = [a.strip().lower().lstrip("/") for a in sys.argv[1:]]
     stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
@@ -2665,6 +2701,8 @@ def main():
 
     clear_screen()
     welcome(MODES[mode])
+    if mode == "connect":
+        offer_install()
     if VT and mode in ("connect", "watch", "routes", "off"):
         out(CURSOR_HIDE, end="")   # hide cursor while animating
 

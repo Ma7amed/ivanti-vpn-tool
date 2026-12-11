@@ -45,19 +45,19 @@ Connecting to an Ivanti (Pulse Secure) VPN that uses a one-time code usually mea
 
 ## Installation
 
-### Option A — `vpn.exe` (no Python needed)
+### Option A — `vpn.exe` (recommended, no Python needed)
 
-1. Download **`vpn.exe`** from the [latest release](https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest).
-2. Copy it to `%LOCALAPPDATA%\Microsoft\WindowsApps` (already in your PATH).
-3. Press `Win + R`, type **`vpn`**, press Enter.
+1. Download **`vpn.exe`** from the [latest release](https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest) (under *Assets*).
+2. Double-click it. It asks **"Set up Win+R → vpn?"** — press **Y**.
+3. Done: from now on press `Win + R`, type **`vpn`**, press Enter. You can delete the downloaded copy.
 
-### Option B — Python script
+### Option B — Python script (for people who prefer the source)
 
-```bat
-:: 1. download vpn.py (or clone the repo) into a folder you keep, e.g. C:\Tools\vpn
-:: 2. create the Win+R launchers (once per user)
-python vpn.py install
-```
+1. Download **`vpn.py`** from the [latest release](https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest) (under *Assets*) into a folder you keep, e.g. `C:\Tools\vpn`.
+2. In that folder run, once:
+   ```bat
+   python vpn.py install
+   ```
 
 Then press `Win + R` → **`vpn`**. Missing Python packages (`pywinauto`, `pyotp`, `keyring`) are installed automatically on the first run.
 
