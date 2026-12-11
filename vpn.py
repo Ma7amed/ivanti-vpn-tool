@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.18"
+TOOL_VERSION = "20261212.19"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -98,7 +98,7 @@ MAX_RESTARTS = 2            # give up after restarting Ivanti this many times
 NX_ERROR_RETRIES = 3          # New-UX error page (e.g. "User input timeout (1382)"): press Retry this often
 STALL_SECONDS = 90          # Ivanti "Connecting" with no progress this long -> restart it
 PULSE_SERVICE = "PulseSecureService"   # background service the Ivanti UI talks to
-PROFILE_COUNTDOWN = 3       # seconds to re-choose the saved Ivanti connection
+PROFILE_COUNTDOWN = 5       # seconds to re-choose the saved Ivanti connection
 CONNSTORE_CANDIDATES = [     # where Ivanti keeps its connection list
     r"C:\ProgramData\Pulse Secure\ConnectionStore\connstore.dat",
     r"C:\ProgramData\Ivanti Secure Access\ConnectionStore\connstore.dat",
@@ -885,6 +885,8 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
         if watch_loop(watch_nif) is False:
             ok, kept = False, True                    # gave up: stay open so you can read why
         took = time.perf_counter() - started
+    if not ok:
+        kept = True                                   # failed: stay open so you can read why
     end = 0 if kept else time.time() + FINAL_DELAY_SECONDS
     while time.time() < end:
         left = int(end - time.time()) + 1
@@ -901,7 +903,7 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
         msvcrt.getwch()
     stop_dash()
     out(CURSOR_SHOW if VT else "")
-    os._exit(0 if ok else 1)
+    os._exit(0 if ok or own_window() else 1)       # Win+R window: 0, so the tab just closes
 
 
 # ================================================================ network ===
@@ -1746,6 +1748,8 @@ def nx_open_details(hwnd, profile, names, step) -> bool:
     """Open `profile`'s details panel: its ⋮ menu → Connection Details."""
     snap = snapshot(hwnd)
     groups = [c for c in snap if c.ctype == "Group" and c.name.startswith("Connection Name ")]
+    if not groups:
+        return False                                     # list not drawn yet - look again
     if profile:
         grp = next((g for g in groups if g.name == f"Connection Name {profile}"), None)
     else:
@@ -1795,6 +1799,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
     pressed_connect, busy_noted, box_missing_since = False, False, None
     last_open = 0.0
     restarts = error_retries = 0
+    creds_noted = False
     t_start = last_progress = last_window_seen = time.time()
     end = time.time() + CONNECT_TIMEOUT
 
@@ -1870,6 +1875,27 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                     last_progress = time.time()
                     time.sleep(0.6)
                 continue
+
+            # ---- sign-in panel asking for username + password (no saved login)
+            user_box = next((c for c in snap if c.ctype == "Edit" and c.name == "Username"), None)
+            if "Sign In" in texts and user_box:
+                if not creds_noted:
+                    creds_noted = True
+                    step.note(f"Ivanti asks for username + password for '{profile or 'this connection'}' "
+                              "(nothing saved for it). Type them in the Ivanti window and tick "
+                              "'Save settings' - I'll continue at the token step.", YELLOW)
+                    step.note("Wrong connection? Press Esc, then run  vpn profile", GREY)
+                    with contextlib.suppress(Exception):
+                        wrap_hwnd(hwnd).set_focus()
+                if GUARD:
+                    GUARD.paused = True                  # let you type in Ivanti
+                step.update("waiting for you to sign in to Ivanti")
+                last_progress = last_window_seen = time.time()
+                end = max(end, time.time() + 180)
+                time.sleep(UI_POLL)
+                continue
+            if creds_noted and GUARD and GUARD.paused:
+                GUARD.paused = False
 
             # ---- sign-in panel (token)
             if "Sign In" in texts:

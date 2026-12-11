@@ -2,6 +2,12 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.19] - 2026-12-12
+- New-UX: a connection without a saved login (Username / Password form) no longer restarts Ivanti - the tool waits while you sign in, then sends the token
+- New-UX: right after an Ivanti restart, waits for the connection list instead of failing with "can't find … in the Ivanti list"
+- The saved connection can be changed for 5s at start (was 3s) - press any key at "using TE in 5s"
+- A failed run stays open (press any key) so you can read what happened; the Win+R window then closes cleanly
+
 ## [20261212.18] - 2026-12-12
 - `vpn update`, `vpn setup`, `vpn help`… started from Win+R keep the window open (any key closes, or after 2 min) so you can read the result
 
