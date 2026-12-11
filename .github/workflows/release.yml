@@ -1,0 +1,48 @@
+# Publish a release on GitHub (Releases -> Draft a new release, tag e.g. v20261211 =
+# TOOL_VERSION in vpn.py). This workflow then builds vpn.exe and attaches it + vpn.py.
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check tag matches TOOL_VERSION
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path vpn.py -Pattern '^TOOL_VERSION\s*=\s*"(\d+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != TOOL_VERSION v$v" }
+
+      - name: Build vpn.exe
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller -r requirements.txt
+          pyinstaller --noconfirm --onefile --console --name vpn --uac-admin --collect-all pywinauto --collect-all comtypes --collect-all keyring vpn.py
+
+      - name: Release notes from CHANGELOG
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $text = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($text, "(?s)## \[$ver\][^\n]*\n(.*?)(?=\n## |\z)")
+          ($m.Groups[1].Value.Trim()) | Out-File -Encoding utf8 notes.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: VPN Tool ${{ github.ref_name }}
+          body_path: notes.md
+          files: |
+            dist/vpn.exe
+            vpn.py
