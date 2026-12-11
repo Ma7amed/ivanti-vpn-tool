@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.bak
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# local / personal - never commit
+vpn_settings.json
+*.log
+*.log.1
+backup*.txt
+*.pskc
