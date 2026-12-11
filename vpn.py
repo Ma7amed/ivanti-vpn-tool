@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.17"
+TOOL_VERSION = "20261212.18"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -3068,6 +3068,38 @@ def main():
             time.sleep(1.5)
     finally:
         out(CURSOR_SHOW if VT else "", end="")
+    if mode in ("update", "setup", "profile", "install", "help", "inspect") and own_window():
+        hold_open()
+
+
+def own_window():
+    """True when this console window was opened just for us (Win+R), not a shell you typed in."""
+    if os.name != "nt":
+        return False
+    try:
+        pids = (wintypes.DWORD * 32)()
+        n = ctypes.windll.kernel32.GetConsoleProcessList(pids, 32)
+        names = {_proc_name(pids[i]).lower() for i in range(min(n, 32))}
+    except Exception:
+        return False
+    return not (names & {"cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "wsl.exe", "nu.exe", "code.exe"})
+
+
+def hold_open(seconds=120):
+    """Keep a Win+R window open so you can read the result."""
+    if not msvcrt:
+        return
+    with contextlib.suppress(Exception):
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    end = time.time() + seconds
+    while time.time() < end:
+        prompt_line(f"{fg(GREY)}  press any key to close · closes in {int(end - time.time()) + 1}s{RESET}")
+        if msvcrt.kbhit():
+            msvcrt.getwch()
+            break
+        time.sleep(0.1)
+    out()
 
 
 if __name__ == "__main__":
