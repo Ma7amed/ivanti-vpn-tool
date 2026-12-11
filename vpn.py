@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.14"
+TOOL_VERSION = "20261212.15"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -95,6 +95,7 @@ MAX_TOKEN_TRIES = 2
 MISSING_BOX_GRACE = 6       # token window with no token box for this long -> restart Ivanti
 NO_WINDOW_GRACE = 30        # no Ivanti window at all for this long -> restart Ivanti
 MAX_RESTARTS = 2            # give up after restarting Ivanti this many times
+NX_ERROR_RETRIES = 3          # New-UX error page (e.g. "User input timeout (1382)"): press Retry this often
 STALL_SECONDS = 90          # Ivanti "Connecting" with no progress this long -> restart it
 PULSE_SERVICE = "PulseSecureService"   # background service the Ivanti UI talks to
 PROFILE_COUNTDOWN = 3       # seconds to re-choose the saved Ivanti connection
@@ -1706,6 +1707,9 @@ def nx_details(snap):
             name = texts[i + 1]
         if t.lower().startswith("status, "):
             status = t[8:].strip().lower()
+        elif t == "Status" and status is None and i + 1 < len(texts) and texts[i + 1].strip():
+            status = texts[i + 1].strip().lower()      # newer layout: 'Status' then 'Failed'
+
     return name, status
 
 
@@ -1761,7 +1765,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
     tries, last_code, sent_at = 0, "", 0.0
     pressed_connect, busy_noted, box_missing_since = False, False, None
     last_open = 0.0
-    restarts = 0
+    restarts = error_retries = 0
     t_start = last_progress = last_window_seen = time.time()
     end = time.time() + CONNECT_TIMEOUT
 
@@ -1806,6 +1810,26 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                     step.note("an old session was still open on the server - "
                               + ("replaced it" if want == "Connect" else "kept it (Cancel)"))
                     last_progress = time.time()
+                    time.sleep(1)
+                    continue
+
+            # ---- error page with Retry, e.g. "User input timeout. (1382)"
+            retry = s_find(snap, "Button", "Retry")
+            if retry and retry.enabled:
+                err = next((t for t in texts if re.search(r"\(\d{3,5}\)", t)), "") or \
+                    next((t for t in texts if "timed out" in t.lower() or "error" in t.lower()), "an error")
+                if any(w in err.lower() for w in ("token", "credential", "authentic", "password",
+                                                   "denied", "locked")):
+                    press(s_find(snap, "Button", "Cancel"))
+                    raise StepFailed(f"Ivanti: {err} - not retrying (protects your account)")
+                error_retries += 1
+                if error_retries > NX_ERROR_RETRIES:
+                    raise StepFailed(f"Ivanti: {err} - still failing after {NX_ERROR_RETRIES} retries")
+                if press(retry):
+                    step.note(f"Ivanti said: {err} - pressed Retry ({error_retries}/{NX_ERROR_RETRIES})", YELLOW)
+                    pressed_connect, tries, sent_at, box_missing_since = True, 0, 0.0, None
+                    last_progress = time.time()
+                    step.update("retrying")
                     time.sleep(1)
                     continue
 
@@ -1874,7 +1898,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                     busy_noted = True
                 step.update("Ivanti is checking compliance (Host Checker)" if "checking compliance" in low
                             else f"{profile + ' ' if profile else ''}{status}")
-            elif status == "disconnected" and not pressed_connect:
+            elif status in ("disconnected", "failed") and not pressed_connect:
                 if press(s_find(snap, "Button", "Connect")):
                     pressed_connect = True
                     last_progress = time.time()
