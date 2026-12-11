@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.13] - 2026-12-12
+- `vpn update` on an older install now also switches Win+R to the new launcher (before, you had to run `vpn install` once)
+
 ## [20261212.12] - 2026-12-12
 - Win+R → `vpn` now opens **straight in Windows Terminal** - no black console window, no flicker
 - Faster everyday start: the downloaded `vpn.exe` installs a tiny launcher (35 KB) for Win+R and, if you have Python, runs `vpn.py` with it (pip packages installed once). Without Python it uses a copy of the exe

@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.12"
+TOOL_VERSION = "20261212.13"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2327,6 +2327,13 @@ def mode_update():
             save_settings(installed_version=ver)
         s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as vpn.exe.old")
         out()
+        # old-style install (the big exe sits in WindowsApps): let the new version switch
+        # Win+R to the small launcher, so it opens straight in Windows Terminal
+        if os.path.dirname(os.path.abspath(sys.executable)).lower() == winr_dir().lower() and \
+                not os.path.exists(os.path.join(tool_home(), "launch.txt")):
+            say("Switching Win+R to the new fast launcher…", GREY, ACCENT)
+            with contextlib.suppress(Exception):
+                subprocess.run([sys.executable, "install"], env=clean_env())
         return
     try:
         s.update("reading the latest version")
