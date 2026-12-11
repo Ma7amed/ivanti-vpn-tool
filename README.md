@@ -1,6 +1,8 @@
 <div align="center">
 
-# ✻ VPN Tool for Ivanti Secure Access
+<img src="docs/icon.png" alt="VPN Tool icon" width="96">
+
+# VPN Tool for Ivanti Secure Access
 
 **One command to connect Ivanti VPN with your TOTP code, keep the internet working over Wi-Fi, and reconnect automatically when the VPN drops.**
 

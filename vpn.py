@@ -45,9 +45,15 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212"
+TOOL_VERSION = "20261212.2"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
+
+def ver_key(v: str):
+    """'20261212' -> (20261212, 0), '20261212.2' -> (20261212, 2): sortable versions."""
+    m = re.match(r"\s*v?(\d+)(?:\.(\d+))?", str(v or ""))
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
 
 # --- updates from GitHub
 UPDATE_REPO = "Ma7amed/ivanti-vpn-tool"     # owner/repo on GitHub
@@ -2223,7 +2229,7 @@ def _http_get(url, timeout=8) -> bytes:
 def remote_version():
     """(version, script bytes) of the latest vpn.py on GitHub."""
     raw = _http_get(f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/vpn.py")
-    m = re.search(rb'^TOOL_VERSION\s*=\s*"(\d+)"', raw, re.M)
+    m = re.search(rb'^TOOL_VERSION\s*=\s*"(\d+(?:\.\d+)?)"', raw, re.M)
     if not m:
         raise ValueError("no TOOL_VERSION in the downloaded file")
     return m.group(1).decode(), raw
@@ -2237,9 +2243,9 @@ def changes_since(version):
         return []
     lines, take = [], False
     for line in text.splitlines():
-        m = re.match(r"^##\s+\[?v?(\d{8})", line)
+        m = re.match(r"^##\s+\[?v?(\d{8}(?:\.\d+)?)", line)
         if m:
-            take = m.group(1) > version
+            take = ver_key(m.group(1)) > ver_key(version)
         elif take and line.strip().startswith(("-", "*")):
             lines.append(line.strip().lstrip("-* ").strip())
     return lines
@@ -2252,7 +2258,7 @@ def background_update_check():
     st = load_settings()
     if time.time() - st.get("update_checked", 0) < UPDATE_CHECK_HOURS * 3600:
         newer = st.get("update_available")
-        if newer and newer > TOOL_VERSION:
+        if newer and ver_key(newer) > ver_key(TOOL_VERSION):
             say(f"Update available: v{newer} - run  vpn update", WHITE, ACCENT)
         return
 
@@ -2260,7 +2266,7 @@ def background_update_check():
         with contextlib.suppress(Exception):
             ver, _ = remote_version()
             save_settings(update_checked=time.time(), update_available=ver)
-            if ver > TOOL_VERSION:
+            if ver_key(ver) > ver_key(TOOL_VERSION):
                 say(f"Update available: v{ver} - run  vpn update", WHITE, ACCENT)
     threading.Thread(target=work, daemon=True).start()
 
@@ -2291,7 +2297,7 @@ def mode_update():
         out()
         return
     save_settings(update_checked=time.time(), update_available=ver)
-    if ver <= TOOL_VERSION:
+    if ver_key(ver) <= ver_key(TOOL_VERSION):
         s.ok(f"you have the latest version (v{TOOL_VERSION})")
         out()
         return
