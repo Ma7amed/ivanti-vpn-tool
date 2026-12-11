@@ -45,7 +45,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.2"
+TOOL_VERSION = "20261212.3"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2275,8 +2275,34 @@ def mode_update():
     s = Step("Update", UPDATE_REPO, "Checking")
     if FROZEN:
         try:
-            s.update("downloading the latest vpn.exe")
-            new = _http_get(f"https://github.com/{UPDATE_REPO}/releases/latest/download/vpn.exe", timeout=120)
+            s.update("checking the latest version")
+            ver, _ = remote_version()
+        except Exception as e:
+            s.fail(f"can't reach GitHub ({type(e).__name__}) - behind a proxy or offline?")
+            out()
+            return
+        save_settings(update_checked=time.time(), update_available=ver)
+        if ver_key(ver) <= ver_key(TOOL_VERSION):
+            s.ok(f"you have the latest version (v{TOOL_VERSION})")
+            out()
+            return
+        url = f"https://github.com/{UPDATE_REPO}/releases/download/v{ver}/vpn.exe"
+        try:
+            s.update(f"downloading vpn.exe v{ver}")
+            new = _http_get(url, timeout=180)
+        except Exception as e:
+            if "404" in str(e):
+                s.warn(f"v{ver} is out, but its vpn.exe isn't ready yet (still building) - "
+                       "try again in a few minutes")
+            else:
+                s.fail(f"download failed: {e}")
+            out()
+            return
+        if len(new) < 1_000_000 or new[:2] != b"MZ":            # sanity: a real Windows exe
+            s.fail("the download doesn't look like vpn.exe - nothing changed")
+            out()
+            return
+        try:
             exe = sys.executable
             old = exe + ".old"
             with contextlib.suppress(OSError):
@@ -2284,9 +2310,13 @@ def mode_update():
             os.replace(exe, old)                    # a running exe can be renamed, not overwritten
             with open(exe, "wb") as f:
                 f.write(new)
-            s.ok("vpn.exe updated - the old one is kept as vpn.exe.old")
         except Exception as e:
             s.fail(f"update failed: {e}")
+            out()
+            return
+        for line in changes_since(TOOL_VERSION)[:12]:
+            s.note(line)
+        s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as vpn.exe.old")
         out()
         return
     try:
