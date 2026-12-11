@@ -1,5 +1,5 @@
 # Publish a release on GitHub (Releases -> Draft a new release, tag e.g. v20261211 =
-# TOOL_VERSION in vpn.py). This workflow then builds vpn.exe and attaches it + vpn.py.
+# TOOL_VERSION in vpn.py). This workflow then builds vpn.exe + VPNTool.exe and attaches them + vpn.py.
 name: release
 
 on:
@@ -25,11 +25,12 @@ jobs:
           $v = (Select-String -Path vpn.py -Pattern '^TOOL_VERSION\s*=\s*"(\d+(?:\.\d+)?)"').Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != TOOL_VERSION v$v" }
 
-      - name: Build vpn.exe
+      - name: Build vpn.exe (terminal) and VPNTool.exe (app)
         run: |
           python -m pip install --upgrade pip
           pip install pyinstaller -r requirements.txt
-          pyinstaller --noconfirm --onefile --console --name vpn --uac-admin --icon docs/icon.ico --collect-all pywinauto --collect-all comtypes --collect-all keyring vpn.py
+          pyinstaller --noconfirm --onefile --console --name vpn --uac-admin --icon docs/icon.ico --collect-all pywinauto --collect-all comtypes --collect-all keyring --hidden-import pystray._win32 vpn.py
+          pyinstaller --noconfirm --onefile --windowed --name VPNTool --uac-admin --icon docs/icon.ico --collect-all pywinauto --collect-all comtypes --collect-all keyring --hidden-import pystray._win32 vpn.py
 
       - name: Release notes from CHANGELOG
         shell: pwsh
@@ -45,4 +46,5 @@ jobs:
           body_path: notes.md
           files: |
             dist/vpn.exe
+            dist/VPNTool.exe
             vpn.py

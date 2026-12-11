@@ -2,6 +2,13 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.6] - 2026-12-12
+- **New: VPN Tool app** — a window + tray icon version (`VPNTool.exe`, or `vpn app`) next to the terminal one
+- Choose what `vpn` opens: `vpn style app` / `vpn style terminal` (asked once on first run)
+- App: status card, Connect/Disconnect, connection picker, auto-reconnect switch, recent events, Windows notifications
+- App: *Start with Windows* (tray, connects on sign-in, no admin prompt)
+- New engine actions used by the app: Disconnect (Classic and New-UX), Remove routes
+
 ## [20261212.5] - 2026-12-12
 - Fixed: `vpn.exe` failed with "Failed to load Python DLL" when reopening in Windows Terminal
 

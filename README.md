@@ -35,6 +35,7 @@ Connecting to an Ivanti (Pulse Secure) VPN that uses a one-time code usually mea
 | 🧰 **Handles Ivanti quirks** | Missing token box, "session already running", stuck *Connecting*, Ivanti not running — detected and fixed automatically (restart, replace session, …). |
 | ⌨️ **Doesn't steal your keyboard** | Ivanti pop-ups are handed back to the app you were typing in within ~50 ms. |
 | 👥 **Multiple connections** | Pick your connection once; it is remembered (with a few seconds to change it). Never touches the others. |
+| 🪟 **App or terminal — your choice** | A window + tray app with notifications, or the terminal view. Same engine, same settings; `vpn style app` / `vpn style terminal` switches. |
 | 📺 **Live status screen** | A fixed header, one line per item (VPN / Routes / Internet / Watch) and the recent events — no endless scrolling. Full details go to a log file. |
 | ⬆️ **Self-updating** | `vpn update` pulls the latest version from this repository. |
 
@@ -47,13 +48,21 @@ Connecting to an Ivanti (Pulse Secure) VPN that uses a one-time code usually mea
 
 ## Installation
 
-### Option A — `vpn.exe` (recommended, no Python needed)
+Pick the look you like — both are the same tool, updated together, and you can switch any time.
+
+### Option A — the app (`VPNTool.exe`): window + tray icon
+
+1. Download **`VPNTool.exe`** from the [latest release](https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest) (under *Assets*).
+2. Double-click it and answer **Yes** to *"Install VPN Tool so it's in the Start menu?"*
+3. Start it from the Start menu. A bolt icon sits next to the clock: green = connected, amber = working, grey = off. Turn on **Start with Windows** and it connects by itself when you sign in.
+
+### Option B — the terminal (`vpn.exe`)
 
 1. Download **`vpn.exe`** from the [latest release](https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest) (under *Assets*).
 2. Double-click it. It asks **"Set up Win+R → vpn?"** — press **Y**.
 3. Done: from now on press `Win + R`, type **`vpn`**, press Enter. You can delete the downloaded copy.
 
-### Option B — Python script (for people who prefer the source)
+### Option C — Python script (for people who prefer the source)
 
 1. Download **`vpn.py`** from the [latest release](https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest) (under *Assets*) into a folder you keep, e.g. `C:\Tools\vpn`.
 2. In that folder run, once:
@@ -79,7 +88,10 @@ The secret is stored in **Windows Credential Manager** (per user), never in a fi
 
 | Command | What it does | Admin |
 |---|---|:-:|
-| `vpn` | Connect if needed, add routes, check the internet — then offer to keep watching | ✔ |
+| `vpn` | Connect if needed, add routes, check the internet — then offer to keep watching (opens the terminal or the app, whichever you chose) | ✔ |
+| `vpn app` | Open the window + tray app | ✔ |
+| `vpn terminal` | Connect in the terminal view, whatever you chose | ✔ |
+| `vpn style app` / `vpn style terminal` | Choose what `vpn` opens | |
 | `vpn watch` | Same, then go straight into watch & auto-reconnect | ✔ |
 | `vpn routes` | Only add the split-tunnel routes | ✔ |
 | `vpn off` / `vpnoff` | Remove the routes again | ✔ |
