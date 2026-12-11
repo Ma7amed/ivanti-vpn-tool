@@ -157,7 +157,7 @@ Per-user choices (selected connection, *keep watching* answer) live in `%APPDATA
 vpn update
 ```
 
-Downloads the latest `vpn.py` (or `vpn.exe`) from this repository, shows what changed and keeps the previous version as `vpn.py.bak`. Normal runs also check once a day and show a hint when an update is available.
+Downloads the latest `vpn.py` (or `vpn.exe`) from this repository, shows what changed and keeps the previous version as `vpn.py.bak`. Prefer downloading by hand? Run the new `vpn.exe` once — it offers to replace your Win+R copy. Normal runs also check once a day and show a hint when an update is available.
 
 ## Troubleshooting
 

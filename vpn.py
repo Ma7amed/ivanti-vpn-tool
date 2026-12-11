@@ -45,7 +45,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.9"
+TOOL_VERSION = "20261212.10"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -1528,10 +1528,12 @@ _CT_NAMES = {}
 def _iuia():
     global _IUIA, _CT_NAMES
     if _IUIA is None:
+        t0 = time.perf_counter()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             from pywinauto.uia_defines import IUIA
         _IUIA = IUIA()
+        log(f"UI automation loaded in {time.perf_counter() - t0:.1f}s")
         _CT_NAMES = dict(getattr(_IUIA, "known_control_type_ids", {}) or
                          {v: k for k, v in getattr(_IUIA, "known_control_types", {}).items()})
     return _IUIA
@@ -2320,6 +2322,8 @@ def mode_update():
             return
         for line in changes_since(TOOL_VERSION)[:12]:
             s.note(line)
+        if os.path.dirname(os.path.abspath(sys.executable)).lower() == winr_dir().lower():
+            save_settings(installed_version=ver)
         s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as vpn.exe.old")
         out()
         return
@@ -2647,6 +2651,7 @@ def mode_install():
             dest = os.path.join(target, "vpn.exe")
             if os.path.abspath(sys.executable).lower() != dest.lower():
                 shutil.copy2(sys.executable, dest)
+            save_settings(installed_version=TOOL_VERSION)
             s.note(f"vpn.exe  →  {dest}")
             with open(os.path.join(target, "vpnoff.cmd"), "w", encoding="ascii", errors="replace") as f:
                 f.write(f'@"{dest}" off\r\n')
@@ -2700,6 +2705,64 @@ MODES = {"connect": "connect + split-tunnel", "watch": "connect + watch & auto-r
          "profile": "choose Ivanti connection", "install": "create Win+R launchers",
          "update": "update from GitHub",
          "help": "help"}
+
+
+def winr_dir():
+    return os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
+
+
+def note_installed_version():
+    """The installed copy (the one Win+R starts) remembers its version, so a newer
+    downloaded vpn.exe can tell it's newer."""
+    if FROZEN and os.path.dirname(os.path.abspath(sys.executable)).lower() == winr_dir().lower():
+        if load_settings().get("installed_version") != TOOL_VERSION:
+            save_settings(installed_version=TOOL_VERSION)
+
+
+def offer_replace_installed():
+    """vpn.exe run from Downloads (or anywhere) while an installed copy exists:
+    if this one is newer, offer to replace the installed copy with it."""
+    if not (FROZEN and msvcrt) or not load_settings().get("install_offered"):
+        return                                   # first time: offer_install() handles it
+    target = winr_dir()
+    if os.path.dirname(os.path.abspath(sys.executable)).lower() == target.lower():
+        return                                   # this IS the installed copy
+    dest = os.path.join(target, "vpn.exe")
+    if not os.path.exists(dest):
+        return
+    inst = load_settings().get("installed_version")
+    if inst and ver_key(inst) >= ver_key(TOOL_VERSION):
+        if ver_key(inst) > ver_key(TOOL_VERSION):
+            say(f"Note: your installed copy (v{inst}) is newer than this one (v{TOOL_VERSION}).", GREY, GREY)
+        return
+    have = f"v{inst}" if inst else "an older version"
+    q = (f"{fg(ACCENT)}?{RESET} Your Win+R copy is {have}. "
+         f"Replace it with this {BOLD}v{TOOL_VERSION}{RESET}?")
+    end = time.time() + 20
+    ans = "y"
+    while time.time() < end:
+        out(f"\r{q} {fg(GREY)}(Y / n · yes in {int(end - time.time()) + 1}s){RESET}{CLR}", end="")
+        if msvcrt.kbhit():
+            ch = msvcrt.getwch().lower()
+            if ch in ("y", "n", "\r"):
+                ans = "n" if ch == "n" else "y"
+                break
+        time.sleep(0.1)
+    out("\n")
+    if ans != "y":
+        return
+    try:
+        old = dest + ".old"
+        with contextlib.suppress(OSError):
+            os.remove(old)
+        os.replace(dest, old)                    # works even if the old copy is running
+        shutil.copy2(sys.executable, dest)
+        save_settings(installed_version=TOOL_VERSION)
+        say(f"Updated: Win+R → vpn now starts v{TOOL_VERSION}. You can delete the downloaded copy.",
+            WHITE, GREEN)
+    except Exception as e:
+        say(f"Couldn't replace the installed copy: {e}", RED)
+    out()
 
 
 def offer_install():
@@ -2788,11 +2851,14 @@ def main():
         elif mode not in MODES:
             mode = "help"
 
+    with contextlib.suppress(Exception):
+        note_installed_version()
     maybe_move_to_terminal(mode)
     clear_screen()
     welcome(MODES[mode])
     if mode == "connect":
         offer_install()
+        offer_replace_installed()
     if VT and mode in ("connect", "watch", "routes", "off"):
         out(CURSOR_HIDE, end="")   # hide cursor while animating
 

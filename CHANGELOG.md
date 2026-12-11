@@ -2,6 +2,11 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.10] - 2026-12-12
+- Faster start of `vpn.exe`: the UI Automation helper is now built into the exe instead of being regenerated on every run
+- Running a newer downloaded `vpn.exe` offers to replace your Win+R copy (download-and-run now updates)
+- `vpn.log` records how long UI Automation took to load
+
 ## [20261212.9] - 2026-12-12
 - Back to the terminal-only tool: the window/tray app (.6–.8) is removed for now (slow to start)
 - Kept: Ivanti's New-UX window is never minimized (Windows suspends it and the tool couldn't read it)
