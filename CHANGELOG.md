@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.23] - 2026-12-12
+- After you type your username/password in Ivanti, the tool waits for the server (up to 90s) instead of restarting Ivanti
+- The mouse is never left moved: Ivanti is brought forward without the mouse, and if a button can only be clicked, the pointer is put straight back (logged in vpn.log)
+
 ## [20261212.22] - 2026-12-12
 - Long messages under **Recent** wrap onto the next line instead of being cut off
 

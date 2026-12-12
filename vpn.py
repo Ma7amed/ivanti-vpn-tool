@@ -47,7 +47,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.22"
+TOOL_VERSION = "20261212.23"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -1654,10 +1654,18 @@ def press(ctl) -> bool:
         with contextlib.suppress(Exception):
             getattr(w, how)()
             return True
+    pos = wintypes.POINT()
     with contextlib.suppress(Exception):
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pos))
+    try:
         w.click_input()
+        log(f"clicked '{ctl.name}' with the mouse (no other way to press it)")
         return True
-    return False
+    except Exception:
+        return False
+    finally:
+        with contextlib.suppress(Exception):
+            ctypes.windll.user32.SetCursorPos(pos.x, pos.y)   # pointer back where you left it
 
 
 # ---- finding Ivanti's windows directly (no desktop-wide scan)
@@ -1913,7 +1921,8 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                               "'Save settings' - I'll continue at the token step.", YELLOW)
                     step.note("Wrong connection? Press Esc, then run  vpn profile", GREY)
                     with contextlib.suppress(Exception):
-                        wrap_hwnd(hwnd).set_focus()
+                        ctypes.windll.user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+                        ctypes.windll.user32.SetForegroundWindow(hwnd)
                 if GUARD:
                     GUARD.paused = True                  # let you type in Ivanti
                 step.update("waiting for you to sign in to Ivanti")
@@ -1931,8 +1940,10 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                 if not box:
                     box_missing_since = box_missing_since or time.time()
                     waited = time.time() - box_missing_since
-                    step.update(f"token box missing · waiting {int(MISSING_BOX_GRACE - waited) + 1}s")
-                    if waited > MISSING_BOX_GRACE:
+                    grace = 90 if creds_noted else MISSING_BOX_GRACE   # you just signed in: server is busy
+                    step.update("server is checking your sign-in" if creds_noted
+                                else f"token box missing · waiting {int(grace - waited) + 1}s")
+                    if waited > grace:
                         press(s_find(snap, "Button", "Cancel"))
                         restart("token box didn't appear")
                     time.sleep(UI_POLL)
