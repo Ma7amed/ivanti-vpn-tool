@@ -46,7 +46,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.19"
+TOOL_VERSION = "20261212.20"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -1757,7 +1757,15 @@ def nx_open_details(hwnd, profile, names, step) -> bool:
             raise StepFailed("several Ivanti connections - run  vpn profile  to pick one")
         grp = groups[0] if groups else None
     if not grp:
-        raise StepFailed(f"can't find '{profile}' in the Ivanti list")
+        # Ivanti may still be filling its list (just started / restarted): give it 20s
+        first = nx_open_details.missing_since = getattr(nx_open_details, "missing_since", 0) or time.time()
+        if time.time() - first < 20:
+            step.update(f"waiting for '{profile}' to appear in the Ivanti list")
+            return False
+        names_seen = ", ".join(g.name[len("Connection Name "):] for g in groups) or "none"
+        raise StepFailed(f"can't find '{profile}' in the Ivanti list (it shows: {names_seen}) - "
+                         "run  vpn profile  to pick one")
+    nx_open_details.missing_since = 0
     l, t, r, b = grp.rect
     menu = next((c for c in snap if c.ctype == "Button" and c.name == "Connection Menu"
                  and l <= (c.rect[0] + c.rect[2]) // 2 <= r and t <= c.center_y() <= b), None)

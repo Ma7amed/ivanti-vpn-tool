@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.20] - 2026-12-12
+- New-UX: while Ivanti is still filling its connection list, waits up to 20s for your connection instead of failing at once with "can't find 'TE' in the Ivanti list"
+
 ## [20261212.19] - 2026-12-12
 - New-UX: a connection without a saved login (Username / Password form) no longer restarts Ivanti - the tool waits while you sign in, then sends the token
 - New-UX: right after an Ivanti restart, waits for the connection list instead of failing with "can't find … in the Ivanti list"
