@@ -35,6 +35,7 @@ import re
 import socket
 import subprocess
 import sys
+import textwrap
 import threading
 from collections import deque
 import time
@@ -46,7 +47,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.20"
+TOOL_VERSION = "20261212.22"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -177,7 +178,7 @@ G = {
     "spin":   "·✢✶✻✽✻✶✢" if FANCY else "-\\|/",
 }
 SPIN = G["spin"]
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\]8;;[^\x07\x1b]*\x07")   # colours + links
 LOCK = threading.RLock()
 
 
@@ -208,6 +209,17 @@ def sgr(code):
 
 RESET, BOLD, DIM, CLR = sgr(0), sgr(1), sgr(2), ("\x1b[K" if VT else "")
 CURSOR_HIDE, CURSOR_SHOW = ("\x1b[?25l", "\x1b[?25h") if VT else ("", "")
+
+
+def link(text: str, url: str) -> str:
+    """A clickable link (Ctrl+click) in Windows Terminal; plain text elsewhere."""
+    if VT and os.environ.get("WT_SESSION"):
+        return f"\x1b]8;;{url}\x07{text}\x1b]8;;\x07"
+    return text
+
+
+def tool_link() -> str:
+    return link(TOOL_AUTHOR, "https://" + TOOL_AUTHOR)
 
 
 def vlen(s: str) -> int:
@@ -257,7 +269,7 @@ def welcome(mode_text: str):
         f"  {fg(GREY)}{TOOL_DESCRIPTION}{RESET}",
         "",
         f"  {fg(GREY)}mode: {RESET}{mode_text}",
-        f"  {fg(GREY)}{TOOL_AUTHOR} · v{TOOL_VERSION}{RESET}",
+        f"  {fg(GREY)}{tool_link()} · v{TOOL_VERSION}{RESET}",
     ]):
         out(row)
     out()
@@ -331,7 +343,7 @@ class Dash:
             w, h = 100, 30
         lines = [""] + frame([
             f"{fg(ACCENT)}{G['star']}{RESET} {BOLD}VPN Tool{RESET}  {fg(GREY)}v{TOOL_VERSION}{RESET}",
-            f"  {fg(GREY)}mode:{RESET} {self.mode_text}  {fg(GREY)}· {TOOL_AUTHOR}{RESET}",
+            f"  {fg(GREY)}mode:{RESET} {self.mode_text}  {fg(GREY)}· {tool_link()}{RESET}",
         ]) + [""]
         for label in self.ROW_ORDER + [k for k in self.rows if k not in self.ROW_ORDER]:
             if label in self.rows:
@@ -339,9 +351,16 @@ class Dash:
                 lines.append(f"  {fg(GREY)}{label:<10}{RESET} {fg(c)}●{RESET} {t}")
         lines += ["", f"  {BOLD}Recent{RESET}"]
         room = h - len(lines) - 2          # keep a blank line + the bottom line
-        evs = list(self.events)[-room:] if room > 0 else []
-        for t, txt, c in evs:
-            lines.append(f"  {fg(GREY)}{t}{RESET}  {fg(c)}●{RESET} {txt}")
+        width = max(20, w - 1 - 14)        # text width after "  12:34:56  ● "
+        ev_lines = []                      # long events wrap onto extra lines
+        for t, txt, c in list(self.events)[-max(room, 0):] if room > 0 else []:
+            plain = ANSI_RE.sub("", txt)
+            parts = textwrap.wrap(plain, width) if len(plain) > width else [txt]
+            for k, part in enumerate(parts or [""]):
+                ev_lines.append(f"  {fg(GREY)}{t}{RESET}  {fg(c)}●{RESET} {part}" if k == 0
+                                else f"  {' ' * 8}    {part}")
+        evs = ev_lines[-room:] if room > 0 else []
+        lines += evs
         if not evs and room > 0:
             lines.append(f"  {fg(GREY)}nothing yet{RESET}")
         lines = lines[: h - 1]
@@ -627,7 +646,7 @@ def cut_ansi(s: str, n: int) -> str:
         res.append(s[i])
         seen += 1
         i += 1
-    return "".join(res) + "…" + RESET
+    return "".join(res) + "…" + RESET + ("\x1b]8;;\x07" if "\x1b]8;;" in s else "")
 
 
 def read_key():
