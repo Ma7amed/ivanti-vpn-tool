@@ -18,9 +18,29 @@
   <img src="https://img.shields.io/github/v/release/Ma7amed/ivanti-vpn-tool?label=Download%20vpn.exe&style=for-the-badge&logo=windows&logoColor=22252B&labelColor=FFC83D&color=22252B" alt="Download vpn.exe" height="44">
 </a>
 
-<sub>Windows 10 / 11 · one file · always the latest version ·
+### Download
+
+<table>
+  <tr>
+    <th></th>
+    <th>File</th>
+    <th>Needs</th>
+  </tr>
+  <tr>
+    <td><b>App</b> <sub>(recommended)</sub></td>
+    <td><a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest/download/vpn.exe">vpn.exe</a></td>
+    <td>nothing — uses your Python if you have one, for a faster start</td>
+  </tr>
+  <tr>
+    <td><b>Script</b></td>
+    <td><a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest/download/vpn.py">vpn.py</a></td>
+    <td>Python 3.9+ · then run <code>python vpn.py install</code></td>
+  </tr>
+</table>
+
+<sub>Windows 10 / 11 (x64) · links always give the latest version ·
 <a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest">release notes</a> ·
-<a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest/download/vpn.py">vpn.py</a></sub>
+<a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases">all releases</a></sub>
 
 <br><br>
 
