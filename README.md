@@ -10,6 +10,23 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 ![Python](https://img.shields.io/badge/python-3.9%2B-3776AB)
 [![License](https://img.shields.io/github/license/Ma7amed/ivanti-vpn-tool)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/Ma7amed/ivanti-vpn-tool/total?color=2ea44f)](https://github.com/Ma7amed/ivanti-vpn-tool/releases)
+
+<br>
+
+<a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest/download/vpn.exe">
+  <img src="https://img.shields.io/github/v/release/Ma7amed/ivanti-vpn-tool?label=Download%20vpn.exe&style=for-the-badge&logo=windows&logoColor=22252B&labelColor=FFC83D&color=22252B" alt="Download vpn.exe" height="44">
+</a>
+
+<sub>Windows 10 / 11 · one file · always the latest version ·
+<a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest">release notes</a> ·
+<a href="https://github.com/Ma7amed/ivanti-vpn-tool/releases/latest/download/vpn.py">vpn.py</a></sub>
+
+<br><br>
+
+**Double-click `vpn.exe` → press <kbd>Y</kbd> → from now on: <kbd>Win</kbd> + <kbd>R</kbd>, type `vpn`, <kbd>Enter</kbd>.**
+
+<br>
 
 <img src="docs/screenshot.png" alt="VPN Tool live status screen" width="720">
 
