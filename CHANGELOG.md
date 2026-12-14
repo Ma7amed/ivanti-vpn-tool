@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.24] - 2026-12-14
+- Once you've answered **yes** to "Keep watching?", it no longer asks - it starts watching right away. Press Esc to stop; it then asks whether to keep watching automatically next time
+
 ## [20261212.23] - 2026-12-12
 - After you type your username/password in Ivanti, the tool waits for the server (up to 90s) instead of restarting Ivanti
 - The mouse is never left moved: Ivanti is brought forward without the mouse, and if a button can only be clicked, the pointer is put straight back (logged in vpn.log)

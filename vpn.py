@@ -47,7 +47,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.23"
+TOOL_VERSION = "20261212.24"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -714,6 +714,12 @@ def ask_watch() -> bool:
     if not msvcrt:
         return False
     default = bool(load_settings().get("watch", False))
+    if default:                                   # you said yes before: just watch, no question
+        if DASH:
+            DASH.event("keep watching: yes (your saved choice · Esc stops it)", GREEN)
+        else:
+            say("Keep watching: yes (your saved choice · Esc stops it)", GREY, GREEN)
+        return True
     q = f"{fg(ACCENT)}?{RESET} Keep watching and auto-reconnect if the VPN drops?"
     choices = "Y / n" if default else "y / N"
     then = "watching" if default else "closing"
@@ -802,6 +808,24 @@ def watch_loop(nif):
             if DASH:
                 DASH.set_row("Watch", GREY, "stopped")
                 DASH.idle = ""
+            if load_settings().get("watch") and msvcrt:
+                end = time.time() + 8
+                q = f"{fg(ACCENT)}?{RESET} Watch automatically next time too?"
+                keep = True
+                while time.time() < end:
+                    prompt_line(f"{q} {fg(GREY)}(Y / n · yes in {int(end - time.time()) + 1}s){RESET}")
+                    if msvcrt.kbhit():
+                        ch = msvcrt.getwch().lower()
+                        if ch in ("y", "n", "\r"):
+                            keep = ch != "n"
+                            break
+                    time.sleep(0.1)
+                if not keep:
+                    save_settings(watch=False)
+                if DASH:
+                    DASH.bottom = None
+                event("watch automatically next time: " + ("yes" if keep else
+                      "no - you'll be asked again"), GREEN if keep else GREY)
             return True
         if time.time() < next_check:
             time.sleep(0.12)
