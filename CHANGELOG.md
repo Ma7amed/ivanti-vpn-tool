@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261212.25] - 2026-12-14
+- New-UX: reads the details panel when Ivanti lists each label twice ("Status", "Status", "Disconnected") - before, it waited forever at "opening … details"
+- New-UX: connection names with a trailing line break (e.g. typed with Enter) are matched
+
 ## [20261212.24] - 2026-12-14
 - Once you've answered **yes** to "Keep watching?", it no longer asks - it starts watching right away. Press Esc to stop; it then asks whether to keep watching automatically next time
 

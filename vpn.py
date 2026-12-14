@@ -47,7 +47,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.24"
+TOOL_VERSION = "20261212.25"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -1779,20 +1779,26 @@ def s_profile_row(snap, profile, names):
 # (Proceed, token, ...) appear in its right-hand panel. Controls have names, no ids.
 
 def nx_details(snap):
-    """(name, status) shown in the 'Connection Details' panel, or (None, None)."""
-    texts = [c.name for c in snap if c.ctype == "Text"]
+    """(name, status) shown in the 'Connection Details' panel, or (None, None).
+    Handles all layouts seen so far: 'Status, Connected' in one text, or 'Status' then
+    'Connected' - sometimes with each label listed twice."""
+    texts = [c.name.strip() for c in snap if c.ctype == "Text"]
     if "Connection Details" not in texts:
         return None, None
-    name = status = None
-    for i, t in enumerate(texts):
-        if t == "Name" and i + 1 < len(texts) and texts[i + 1] != "Name":
-            name = texts[i + 1]
-        if t.lower().startswith("status, "):
-            status = t[8:].strip().lower()
-        elif t == "Status" and status is None and i + 1 < len(texts) and texts[i + 1].strip():
-            status = texts[i + 1].strip().lower()      # newer layout: 'Status' then 'Failed'
 
-    return name, status
+    def after(label):
+        for k, t in enumerate(texts):
+            if t == label:
+                nxt = next((x for x in texts[k + 1:] if x and x != label), None)
+                if nxt:
+                    return nxt
+        return None
+
+    status = next((t[8:].strip().lower() for t in texts if t.lower().startswith("status, ")), None)
+    if status is None:
+        v = after("Status")
+        status = v.lower() if v else None
+    return after("Name"), status
 
 
 def nx_open_details(hwnd, profile, names, step) -> bool:
@@ -1802,7 +1808,8 @@ def nx_open_details(hwnd, profile, names, step) -> bool:
     if not groups:
         return False                                     # list not drawn yet - look again
     if profile:
-        grp = next((g for g in groups if g.name == f"Connection Name {profile}"), None)
+        grp = next((g for g in groups
+                    if g.name[len("Connection Name "):].strip() == profile.strip()), None)
     else:
         if len(groups) > 1:
             raise StepFailed("several Ivanti connections - run  vpn profile  to pick one")
@@ -2002,7 +2009,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
 
             # ---- details panel / list
             name, status = nx_details(snap)
-            if name != profile and (profile or name is None):
+            if (name or "") != (profile or "").strip() and (profile or name is None):
                 if time.time() - last_open > 3:          # don't hammer the menu
                     last_open = time.time()
                     step.update(f"opening {profile or 'connection'} details")
