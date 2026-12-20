@@ -21,6 +21,7 @@ First time on a new laptop:  python vpn.py install   then press Win+R and type  
 
 Requires:  pywinauto pyotp keyring (installed automatically on first run)
 """
+import atexit
 import contextlib
 import ctypes
 import getpass
@@ -47,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261220"
+TOOL_VERSION = "20261220.2"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -241,6 +242,22 @@ def out(s: str = "", end: str = "\n"):
     with LOCK:
         sys.stdout.write(s + end)
         sys.stdout.flush()
+
+
+_TASKBAR = [None]
+
+
+def taskbar(state: str):
+    """Coloured bar on the Windows Terminal taskbar button:
+    ok = green, busy = moving, wait = yellow, error = red, off = none."""
+    if not (VT and os.environ.get("WT_SESSION")) or _TASKBAR[0] == state:
+        return
+    _TASKBAR[0] = state
+    code = {"ok": "1;100", "busy": "3;0", "wait": "4;100", "error": "2;100", "off": "0;0"}[state]
+    out(f"\x1b]9;4;{code}\x07", end="")
+
+
+atexit.register(lambda: taskbar("off"))
 
 
 def clear_screen():
@@ -799,6 +816,7 @@ def watch_loop(nif):
     state = "connected"
 
     def status():
+        taskbar("ok" if state == "connected" else "busy" if state == "reconnecting" else "wait")
         g = SPIN[tick % len(SPIN)]
         info = (f"{state} · up {fmt_dur(time.time() - up_since)}" if state == "connected"
                 else f"{state} · for {fmt_dur(time.time() - down_since)}")
@@ -944,6 +962,7 @@ def watch_loop(nif):
                 if DASH:
                     DASH.set_row("Watch", RED, "stopped - " + stop_reason)
                     DASH.idle = ""
+                taskbar("error")
                 return False
 
             # ---- VPN up: are our routes still right? (Wi-Fi change, Ivanti reset them...)
@@ -980,6 +999,7 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
         took = time.perf_counter() - started
     if not ok:
         kept = True                                   # failed: stay open so you can read why
+    taskbar("ok" if ok else "error")
     end = 0 if kept else time.time() + FINAL_DELAY_SECONDS
     while time.time() < end:
         left = int(end - time.time()) + 1
@@ -996,6 +1016,7 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
         msvcrt.getwch()
     stop_dash()
     out(CURSOR_SHOW if VT else "")
+    taskbar("off")                                   # os._exit skips atexit
     os._exit(0 if ok or own_window() else 1)       # Win+R window: 0, so the tab just closes
 
 
@@ -2313,8 +2334,10 @@ def step_vpn(max_tries=None, offline_wait=None):
     if adapter:
         s = Step("Ivanti", "status", "Checking")
         s.ok(f"Already connected · {adapter}")
+        taskbar("ok")
         return True
     s = Step("Ivanti", "connect", "Tunneling")
+    taskbar("busy")
     try:
         profile, names = pick_profile(s)
         if profile:
@@ -2338,6 +2361,7 @@ def step_vpn(max_tries=None, offline_wait=None):
     except StepFailed as e:
         STATS["locked_abort"] = isinstance(e, ScreenLocked)
         s.fail(str(e))
+        taskbar("error")
         return False
     if MINIMIZE_IVANTI:
         minimize_ivanti()
@@ -2346,6 +2370,7 @@ def step_vpn(max_tries=None, offline_wait=None):
         s.update(f"settling {left}s")
         time.sleep(1)
     s.ok(f"Connected · {adapter}")
+    taskbar("ok")
     return True
 
 

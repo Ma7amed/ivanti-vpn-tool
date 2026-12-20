@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261220.2] - 2026-12-20
+- Status on the taskbar: the Windows Terminal button shows a coloured bar - green = connected / watching, moving = connecting, yellow = waiting (screen locked, offline, next retry), red = failed / stopped. Also works with grouped taskbar buttons
+
 ## [20261220] - 2026-12-20
 - Watch mode: when the VPN drops while Windows is **locked**, it waits and reconnects the moment you unlock - no more failed attempts while locked (Ivanti can't be operated then)
 - A reconnect that gets interrupted by locking the screen stops at once and isn't counted as a failure (a code that was already sent still counts towards the lockout protection)
