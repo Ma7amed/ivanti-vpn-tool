@@ -47,7 +47,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261212.25"
+TOOL_VERSION = "20261220"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -473,6 +473,32 @@ class StepFailed(Exception):
     pass
 
 
+class ScreenLocked(StepFailed):
+    """Ivanti can't be operated while Windows is locked."""
+
+
+def screen_locked() -> bool:
+    """True while Windows is locked (the input desktop isn't the normal 'Default' one).
+    Ivanti's window can't be read or pressed then, so reconnecting has to wait."""
+    if os.name != "nt":
+        return False
+    try:
+        u32 = ctypes.windll.user32
+        u32.OpenInputDesktop.restype = wintypes.HANDLE
+        h = u32.OpenInputDesktop(0, False, 0x0001)          # DESKTOP_READOBJECTS
+        if not h:
+            return True                                     # Winlogon desktop: locked
+        try:
+            buf = ctypes.create_unicode_buffer(64)
+            need = wintypes.DWORD()
+            u32.GetUserObjectInformationW(wintypes.HANDLE(h), 2, buf, ctypes.sizeof(buf), ctypes.byref(need))
+            return buf.value.lower() != "default"
+        finally:
+            u32.CloseDesktop(wintypes.HANDLE(h))
+    except Exception:
+        return False
+
+
 WATCHING = False                    # True inside watch mode: never stop to ask questions
 STATS = {"tokens_sent": 0}        # every TOTP code typed into Ivanti this run
 
@@ -768,6 +794,7 @@ def watch_loop(nif):
     started = up_since = time.time()
     reconnects, next_check, tick = 0, time.time() + WATCH_INTERVAL, 0
     fails, token_fails, offline = 0, [], False
+    locked_wait = False
     down_since = time.time()
     state = "connected"
 
@@ -841,7 +868,20 @@ def watch_loop(nif):
                         offline, down_since = True, time.time()
                     state = f"waiting · {why}"
                     continue                      # not a failed attempt: nothing was tried
-                if offline:
+                # ---- screen locked: Ivanti can't be operated - wait for you to unlock
+                if screen_locked():
+                    if not locked_wait:
+                        if not fails:
+                            down_since = time.time()
+                        event("VPN dropped while the screen is locked - reconnecting when you unlock")
+                        locked_wait = True
+                    state = "waiting · screen locked"
+                    next_check = time.time() + 2          # notice the unlock quickly
+                    continue                               # nothing tried: not a failure
+                if locked_wait:
+                    event("Unlocked - reconnecting", GREEN)
+                    locked_wait = False
+                elif offline:
                     event("Network is back - reconnecting", GREEN)
                     offline = False
                 else:
@@ -851,6 +891,7 @@ def watch_loop(nif):
                           else f"reconnect attempt {fails + 1}/{WATCH_MAX_FAILS}")
                 state = "reconnecting"
                 tokens_before = STATS["tokens_sent"]
+                STATS["locked_abort"] = False
                 if ROUTES_BEFORE_CONNECT:
                     with contextlib.suppress(Exception):
                         _, d_, a_ = plan(nif, forward_table())
@@ -865,6 +906,15 @@ def watch_loop(nif):
                     fails = 0
                     event(f"Back online after {fmt_dur(time.time() - down_since)}", GREEN)
                     up_since, state = time.time(), "connected"
+                    continue
+
+                # ---- locked in the middle of reconnecting: not a failure, wait for unlock
+                if STATS.get("locked_abort") or screen_locked():
+                    if STATS["tokens_sent"] > tokens_before:
+                        token_fails.append(time.time())   # a code was used: still counts for safety
+                    event("Screen locked while reconnecting - trying again when you unlock")
+                    locked_wait, state = True, "waiting · screen locked"
+                    next_check = time.time() + 2
                     continue
 
                 # ---- failed: protect the account before trying again
@@ -1884,6 +1934,8 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
     while time.time() < end:
         if esc_pressed():
             raise KeyboardInterrupt
+        if WATCHING and screen_locked():
+            raise ScreenLocked("the screen is locked - Ivanti can't be operated")
         adapter = tunnel_adapter()
         if adapter:
             return adapter              # New-UX stays as it is: minimized it gets suspended
@@ -2085,6 +2137,8 @@ def _connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
     while time.time() < end:
         if esc_pressed():
             raise KeyboardInterrupt
+        if WATCHING and screen_locked():
+            raise ScreenLocked("the screen is locked - Ivanti can't be operated")
         adapter = tunnel_adapter()
         if adapter:
             return adapter
@@ -2282,6 +2336,7 @@ def step_vpn(max_tries=None, offline_wait=None):
             s.note("network is back")
         adapter = connect_ivanti(s, profile, names, max_tries)
     except StepFailed as e:
+        STATS["locked_abort"] = isinstance(e, ScreenLocked)
         s.fail(str(e))
         return False
     if MINIMIZE_IVANTI:
