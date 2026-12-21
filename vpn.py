@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261220.2"
+TOOL_VERSION = "20261221"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -338,9 +338,10 @@ class Dash:
 
     # ---- drawing
     def _bottom_line(self):
+        return self.bottom or ""            # questions and countdowns; what's happening is under the rows
+
+    def _now_line(self):
         g = fg(ACCENT) + SPIN[self.tick % len(SPIN)] + RESET
-        if self.bottom:
-            return self.bottom
         if self.act:
             el = int(time.perf_counter() - self.act["t0"])
             d = self.act["detail"]
@@ -366,6 +367,9 @@ class Dash:
             if label in self.rows:
                 c, t = self.rows[label]
                 lines.append(f"  {fg(GREY)}{label:<10}{RESET} {fg(c)}●{RESET} {t}")
+        now = self._now_line()
+        if now:
+            lines += ["", f"  {fg(GREY)}{'Now':<10}{RESET} {now}"]
         lines += ["", f"  {BOLD}Recent{RESET}"]
         room = h - len(lines) - 2          # keep a blank line + the bottom line
         width = max(20, w - 1 - 14)        # text width after "  12:34:56  ● "
@@ -878,8 +882,12 @@ def watch_loop(nif):
         next_check = time.time() + WATCH_INTERVAL
         try:
             if not tunnel_adapter():
+                if DASH:
+                    DASH.set_row("VPN", YELLOW, "down")
                 # ---- VPN down: only try when the VPN server can actually be reached
                 ok, why = reach_check(vpn_server_host())
+                if DASH:
+                    DASH.set_row("Internet", GREEN if ok else RED, "reachable" if ok else why)
                 if not ok:
                     if not offline:
                         event(f"VPN down · {why} - waiting, won't try until it's back")
@@ -894,6 +902,8 @@ def watch_loop(nif):
                         event("VPN dropped while the screen is locked - reconnecting when you unlock")
                         locked_wait = True
                     state = "waiting · screen locked"
+                    if DASH:
+                        DASH.set_row("VPN", YELLOW, "down · waiting for you to unlock")
                     next_check = time.time() + 2          # notice the unlock quickly
                     continue                               # nothing tried: not a failure
                 if locked_wait:
@@ -908,6 +918,9 @@ def watch_loop(nif):
                     event("VPN dropped - reconnecting" if not fails
                           else f"reconnect attempt {fails + 1}/{WATCH_MAX_FAILS}")
                 state = "reconnecting"
+                status()                                   # show it now, not after the attempt
+                if DASH:
+                    DASH.set_row("VPN", YELLOW, "down · reconnecting")
                 tokens_before = STATS["tokens_sent"]
                 STATS["locked_abort"] = False
                 if ROUTES_BEFORE_CONNECT:
@@ -936,6 +949,8 @@ def watch_loop(nif):
                     continue
 
                 # ---- failed: protect the account before trying again
+                if DASH:
+                    DASH.set_row("VPN", RED, "not connected")
                 fails += 1
                 no_secret = False
                 with contextlib.suppress(Exception):
@@ -964,6 +979,11 @@ def watch_loop(nif):
                     DASH.idle = ""
                 taskbar("error")
                 return False
+
+            # ---- VPN up (Ivanti may have reconnected by itself): keep the line true
+            if DASH and not DASH.rows.get("VPN", (None, ""))[1].lower().startswith(("connected", "already")):
+                DASH.set_row("VPN", GREEN, f"Connected · {tunnel_adapter()}")
+                up_since, state, fails = time.time(), "connected", 0
 
             # ---- VPN up: are our routes still right? (Wi-Fi change, Ivanti reset them...)
             ifs = internet_interfaces()
@@ -1935,7 +1955,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
     tries, last_code, sent_at = 0, "", 0.0
     pressed_connect, busy_noted, box_missing_since = False, False, None
     last_open = 0.0
-    restarts = error_retries = 0
+    restarts = error_retries = sess_tries = 0
     creds_noted = False
     t_start = last_progress = last_window_seen = time.time()
     end = time.time() + CONNECT_TIMEOUT
@@ -1985,6 +2005,31 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                     last_progress = time.time()
                     time.sleep(1)
                     continue
+
+            # ---- "Select a Session": maximum sessions reached - a row must be selected first
+            if "Select a Session" in texts:
+                if ON_EXISTING_SESSION != "replace":
+                    press(s_find(snap, "Button", "Cancel") or s_find(snap, "Text", "Cancel"))
+                    raise StepFailed("maximum sessions reached - kept them (ON_EXISTING_SESSION = keep)")
+                sess_tries += 1
+                if sess_tries > 3:
+                    raise StepFailed("couldn't end the old session on the 'Select a Session' page")
+                try:
+                    k = texts.index("Time")
+                    rows = [t for t in texts[k + 1:] if t and t not in ("Connect", "Cancel")]
+                except ValueError:
+                    rows = []
+                row = next((c for c in snap if c.ctype == "Text" and rows and c.name == rows[0]), None)
+                if row and press(row):                     # select the session (the oldest, listed first)
+                    time.sleep(0.5)
+                    snap = snapshot(hwnd)
+                    if press(s_find(snap, "Button", "Connect") or s_find(snap, "Text", "Connect")):
+                        step.note(f"maximum sessions reached - ended the old session ({rows[0]})")
+                        last_progress = time.time()
+                        time.sleep(1.5)
+                        continue
+                time.sleep(UI_POLL)
+                continue
 
             # ---- error page with Retry, e.g. "User input timeout. (1382)"
             retry = s_find(snap, "Button", "Retry")

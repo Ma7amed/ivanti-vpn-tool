@@ -2,6 +2,11 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261221] - 2026-12-21
+- New-UX: handles **"Select a Session"** (maximum sessions reached) - selects the old session, then presses Connect (before, Ivanti answered "please select a session"). `ON_EXISTING_SESSION = "keep"` cancels instead
+- Status screen: the VPN / Internet / Watch lines now always show the current state while watching (before, "Connected" or "no internet" could stay after things changed)
+- Status screen: what's happening right now is shown under the status lines (**Now**), not at the bottom of the window
+
 ## [20261220.2] - 2026-12-20
 - Status on the taskbar: the Windows Terminal button shows a coloured bar - green = connected / watching, moving = connecting, yellow = waiting (screen locked, offline, next retry), red = failed / stopped. Also works with grouped taskbar buttons
 
