@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261221.3] - 2026-12-21
+- Status screen: **Recent** is quieter - older events are grey (their coloured dot stays), only the newest one is white
+
 ## [20261221.2] - 2026-12-21
 - Watch mode: when the network changes while the VPN is down (home Wi-Fi → mobile data, another hotspot…), the routes are moved to the new network **before** reconnecting (before, only after a successful reconnect, or when the VPN stayed up)
 

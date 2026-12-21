@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261221.2"
+TOOL_VERSION = "20261221.3"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -374,12 +374,15 @@ class Dash:
         room = h - len(lines) - 2          # keep a blank line + the bottom line
         width = max(20, w - 1 - 14)        # text width after "  12:34:56  ● "
         ev_lines = []                      # long events wrap onto extra lines
-        for t, txt, c in list(self.events)[-max(room, 0):] if room > 0 else []:
+        shown = list(self.events)[-max(room, 0):] if room > 0 else []
+        for n, (t, txt, c) in enumerate(shown):
+            newest = n == len(shown) - 1
             plain = ANSI_RE.sub("", txt)
-            parts = textwrap.wrap(plain, width) if len(plain) > width else [txt]
+            parts = textwrap.wrap(plain, width) if len(plain) > width else [plain]
+            tc = "" if newest else fg(GREY)          # history fades; the newest stays white
             for k, part in enumerate(parts or [""]):
-                ev_lines.append(f"  {fg(GREY)}{t}{RESET}  {fg(c)}●{RESET} {part}" if k == 0
-                                else f"  {' ' * 8}    {part}")
+                ev_lines.append(f"  {fg(GREY)}{t}{RESET}  {fg(c)}●{RESET} {tc}{part}{RESET}" if k == 0
+                                else f"  {' ' * 8}    {tc}{part}{RESET}")
         evs = ev_lines[-room:] if room > 0 else []
         lines += evs
         if not evs and room > 0:
