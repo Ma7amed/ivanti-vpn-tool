@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261221.3"
+TOOL_VERSION = "20261221.4"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -497,6 +497,10 @@ class StepFailed(Exception):
     pass
 
 
+class Suspended(StepFailed):
+    """You suspended the VPN in Ivanti yourself - don't fight it."""
+
+
 class ScreenLocked(StepFailed):
     """Ivanti can't be operated while Windows is locked."""
 
@@ -852,6 +856,10 @@ def watch_loop(nif):
         key = msvcrt.getwch().lower() if (msvcrt and msvcrt.kbhit()) else ""
         if key == "r" and DASH:
             DASH.redraw()
+        if key == "c" and STATS.get("suspended"):
+            STATS["suspended"] = False
+            event("reconnecting (you pressed c)", GREEN)
+            next_check = time.time()
         if key in ("\x1b", "\x03"):
             if not DASH:
                 out("\r" + CLR, end="")
@@ -884,6 +892,11 @@ def watch_loop(nif):
             continue
         next_check = time.time() + WATCH_INTERVAL
         try:
+            if not tunnel_adapter() and STATS.get("suspended"):
+                state = "suspended by you"
+                if DASH:
+                    DASH.set_row("VPN", YELLOW, "suspended · press Resume in Ivanti (or c here to reconnect)")
+                continue                                  # your choice: don't reconnect
             if not tunnel_adapter():
                 if DASH:
                     DASH.set_row("VPN", YELLOW, "down")
@@ -950,6 +963,13 @@ def watch_loop(nif):
                     up_since, state = time.time(), "connected"
                     continue
 
+                # ---- you suspended it in Ivanti: not a failure, just wait
+                if STATS.get("suspended"):
+                    event("VPN is suspended (by you) - not reconnecting; press Resume in Ivanti, "
+                          "or c here to reconnect")
+                    state = "suspended by you"
+                    continue
+
                 # ---- locked in the middle of reconnecting: not a failure, wait for unlock
                 if STATS.get("locked_abort") or screen_locked():
                     if STATS["tokens_sent"] > tokens_before:
@@ -995,6 +1015,9 @@ def watch_loop(nif):
             if DASH and not DASH.rows.get("VPN", (None, ""))[1].lower().startswith(("connected", "already")):
                 DASH.set_row("VPN", GREEN, f"Connected · {tunnel_adapter()}")
                 up_since, state, fails = time.time(), "connected", 0
+                if STATS.get("suspended"):
+                    STATS["suspended"] = False
+                    event("Resumed", GREEN)
 
             # ---- VPN up: are our routes still right? (Wi-Fi change, Ivanti reset them...)
             ifs = internet_interfaces()
@@ -2151,6 +2174,8 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                     busy_noted = True
                 step.update("Ivanti is checking compliance (Host Checker)" if "checking compliance" in low
                             else f"{profile + ' ' if profile else ''}{status}")
+            elif status == "suspended":
+                raise Suspended("suspended in Ivanti (by you) - not connecting; press Resume there")
             elif status in ("disconnected", "failed") and not pressed_connect:
                 if press(s_find(snap, "Button", "Connect")):
                     pressed_connect = True
@@ -2393,6 +2418,7 @@ def step_vpn(max_tries=None, offline_wait=None):
         taskbar("ok")
         return True
     s = Step("Ivanti", "connect", "Tunneling")
+    STATS["suspended"] = False
     taskbar("busy")
     try:
         profile, names = pick_profile(s)
@@ -2414,6 +2440,11 @@ def step_vpn(max_tries=None, offline_wait=None):
                 raise StepFailed(f"{why} - didn't try to connect")
             s.note("network is back")
         adapter = connect_ivanti(s, profile, names, max_tries)
+    except Suspended as e:
+        STATS["suspended"] = True
+        s.warn(str(e))
+        taskbar("wait")
+        return False
     except StepFailed as e:
         STATS["locked_abort"] = isinstance(e, ScreenLocked)
         s.fail(str(e))
@@ -2755,6 +2786,10 @@ def mode_connect(routes_only=False, watch=False):
     if not routes_only and ROUTES_BEFORE_CONNECT and not tunnel_adapter():
         pre = step_routes(why="adding routes before connecting, so internet keeps working when the tunnel comes up")
     if not routes_only and not step_vpn():
+        if STATS.get("suspended"):
+            nif = step_routes(prefer=pre)
+            finish(True, t0, "VPN is suspended (you paused it in Ivanti) - press Resume there.",
+                   watch_nif=nif, watch=watch)
         finish(False, t0, "VPN not connected." + (" Routes are in place (harmless while the VPN is down)."
                                                   if pre else " Routes left unchanged."))
     nif = step_routes(prefer=pre, why="checking routes after connect" if pre else None)
