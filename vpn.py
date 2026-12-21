@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261221"
+TOOL_VERSION = "20261221.2"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -923,8 +923,16 @@ def watch_loop(nif):
                     DASH.set_row("VPN", YELLOW, "down · reconnecting")
                 tokens_before = STATS["tokens_sent"]
                 STATS["locked_abort"] = False
-                if ROUTES_BEFORE_CONNECT:
-                    with contextlib.suppress(Exception):
+                # network changed while the VPN was down (home Wi-Fi -> mobile data...): routes first
+                with contextlib.suppress(Exception):
+                    cur = next((i for i in internet_interfaces() if i.index == nif.index), None)
+                    if cur is None or cur.gateway != nif.gateway:
+                        now_on = f"{cur.alias} · {cur.gateway}" if cur else "another network"
+                        event(f"network changed ({nif.alias} · {nif.gateway} → {now_on}) - updating routes")
+                        nif = step_routes(prefer=nif, why="network changed") or nif
+                        if DASH:
+                            DASH.set_row("VPN", YELLOW, "down · reconnecting")
+                    elif ROUTES_BEFORE_CONNECT:
                         _, d_, a_ = plan(nif, forward_table())
                         if d_ or a_:
                             nif = step_routes(prefer=nif, why="restoring routes before reconnecting") or nif

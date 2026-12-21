@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261221.2] - 2026-12-21
+- Watch mode: when the network changes while the VPN is down (home Wi-Fi → mobile data, another hotspot…), the routes are moved to the new network **before** reconnecting (before, only after a successful reconnect, or when the VPN stayed up)
+
 ## [20261221] - 2026-12-21
 - New-UX: handles **"Select a Session"** (maximum sessions reached) - selects the old session, then presses Connect (before, Ivanti answered "please select a session"). `ON_EXISTING_SESSION = "keep"` cancels instead
 - Status screen: the VPN / Internet / Watch lines now always show the current state while watching (before, "Connected" or "no internet" could stay after things changed)
