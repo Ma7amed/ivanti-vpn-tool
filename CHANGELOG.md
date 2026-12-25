@@ -2,6 +2,11 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261225] - 2026-12-25
+- Start-up shows what it's doing (checking packages, reading the TOTP secret) instead of an empty screen
+- Reading the TOTP secret from Credential Manager has a 20s limit - a stuck Credential Manager now shows an error instead of hanging silently
+- Fixed: the status screen could draw over the "paste your TOTP secret" question on a first run, hiding it
+
 ## [20261221.4] - 2026-12-21
 - **Suspended** in Ivanti is respected: the tool shows "suspended · press Resume in Ivanti" and doesn't reconnect. Watch mode waits until you press Resume (or **c** in the tool to reconnect), and it isn't counted as a failure
 

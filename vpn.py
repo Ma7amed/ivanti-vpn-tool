@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261221.4"
+TOOL_VERSION = "20261225"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -393,6 +393,8 @@ class Dash:
         lines.append(self._bottom_line())
         body = "\n".join(cut_ansi(l, w - 1) + CLR for l in lines)
         with LOCK:
+            if self.paused:                     # a question took the screen meanwhile
+                return
             sys.stdout.write("\x1b[H" + body)
             sys.stdout.flush()
         self._set_title()
@@ -1408,9 +1410,30 @@ def main_status(win):
     return ""
 
 
-def totp_secret():
-    import keyring
-    return keyring.get_password(KEYRING_SERVICE, "totp")
+def totp_secret(timeout=20):
+    """The saved TOTP secret (Windows Credential Manager). Raises TimeoutError if
+    Credential Manager doesn't answer, instead of hanging forever."""
+    res = {}
+
+    def work():
+        try:
+            import keyring
+            res["v"] = keyring.get_password(KEYRING_SERVICE, "totp")
+        except Exception as e:
+            res["e"] = e
+    log("reading TOTP secret (Credential Manager)")
+    t0 = time.perf_counter()
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        log(f"Credential Manager didn't answer in {timeout}s")
+        raise TimeoutError("Windows Credential Manager didn't answer")
+    log(f"TOTP secret {'found' if res.get('v') else 'not saved' if 'e' not in res else 'error: ' + str(res['e'])}"
+        f" ({time.perf_counter() - t0:.1f}s)")
+    if "e" in res:
+        raise res["e"]
+    return res.get("v")
 
 
 def fresh_code(secret, last, step):
@@ -1570,12 +1593,19 @@ def ask_secret(step: Step) -> str:
 def ensure_secret():
     """Ask for the TOTP secret up front if none is saved - also when the VPN is already
     connected, so a later reconnect (watch mode) never stops to ask."""
+    s = Step("Setup", "TOTP secret", "Checking")
+    s.update("reading the TOTP secret from Windows Credential Manager")
     try:
         if totp_secret():
+            if DASH:
+                s.done, DASH.act = True, None
+            else:
+                s.ok("TOTP secret found")
             return
-    except Exception:
+    except Exception as e:
+        s.fail(f"can't read Credential Manager: {e}")
         return
-    s = Step("Setup", "TOTP secret", "Waiting")
+    s.verb = "Waiting"
     try:
         ask_secret(s)
         s.ok("TOTP secret saved")
@@ -2204,7 +2234,10 @@ def connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
 
 def _connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
     max_tries = max_tries or MAX_TOKEN_TRIES
-    secret = totp_secret()
+    try:
+        secret = totp_secret()
+    except Exception as e:
+        raise StepFailed(f"can't read the TOTP secret: {e}")
     if not secret:
         if WATCHING:
             raise StepFailed("no TOTP secret saved (Credential Manager) - run  vpn setup")
@@ -2717,7 +2750,12 @@ def ensure_packages(modules):
     """Install missing pip packages on first run (skipped in the .exe build)."""
     if FROZEN:
         return True
+    if DASH:
+        DASH.act = {"verb": "Starting", "detail": "checking Python packages", "t0": time.perf_counter()}
     missing = [m for m in modules if importlib.util.find_spec(m) is None]
+    log(f"python packages: {'missing ' + ', '.join(missing) if missing else 'ok'}")
+    if DASH:
+        DASH.act = None
     if not missing:
         return True
     names = [PACKAGES[m] for m in missing]
@@ -2783,6 +2821,7 @@ def mode_connect(routes_only=False, watch=False):
     if not routes_only:
         ensure_secret()
     pre = None
+    log("checking network adapters")
     if not routes_only and ROUTES_BEFORE_CONNECT and not tunnel_adapter():
         pre = step_routes(why="adding routes before connecting, so internet keeps working when the tunnel comes up")
     if not routes_only and not step_vpn():
