@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261225.2] - 2026-12-25
+- Network adapters are read without asking each driver for traffic statistics (GetIfTable2Ex) - a stuck network driver no longer makes the tool hang at start; if Windows still doesn't answer within 10s, the tool says so (restart / update drivers)
+
 ## [20261225] - 2026-12-25
 - Start-up shows what it's doing (checking packages, reading the TOTP secret) instead of an empty screen
 - Reading the TOTP secret from Credential Manager has a 20s limit - a stuck Credential Manager now shows an error instead of hanging silently

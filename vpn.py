@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261225"
+TOOL_VERSION = "20261225.2"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -1134,20 +1134,110 @@ def forward_table():
     return _read_table(iphlpapi.GetIpForwardTable, MIB_IPFORWARDROW)
 
 
-def if_table():
-    return _read_table(iphlpapi.GetIfTable, MIB_IFROW)
+class _GUID(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16),
+                ("d", ctypes.c_ubyte * 8)]
 
 
-def if_row(index: int) -> MIB_IFROW:
-    r = MIB_IFROW()
-    r.dwIndex = index
-    rc = iphlpapi.GetIfEntry(ctypes.byref(r))
+class MIB_IF_ROW2(ctypes.Structure):                 # netioapi.h, 1352 bytes on x64
+    _fields_ = [("InterfaceLuid", ctypes.c_uint64), ("InterfaceIndex", ctypes.c_uint32),
+                ("InterfaceGuid", _GUID), ("Alias", ctypes.c_wchar * 257),
+                ("Description", ctypes.c_wchar * 257), ("PhysicalAddressLength", ctypes.c_uint32),
+                ("PhysicalAddress", ctypes.c_ubyte * 32), ("PermanentPhysicalAddress", ctypes.c_ubyte * 32),
+                ("Mtu", ctypes.c_uint32), ("Type", ctypes.c_uint32), ("TunnelType", ctypes.c_uint32),
+                ("MediaType", ctypes.c_uint32), ("PhysicalMediumType", ctypes.c_uint32),
+                ("AccessType", ctypes.c_uint32), ("DirectionType", ctypes.c_uint32),
+                ("Flags", ctypes.c_ubyte), ("OperStatus", ctypes.c_uint32), ("AdminStatus", ctypes.c_uint32),
+                ("MediaConnectState", ctypes.c_uint32), ("NetworkGuid", _GUID),
+                ("ConnectionType", ctypes.c_uint32), ("TransmitLinkSpeed", ctypes.c_uint64),
+                ("ReceiveLinkSpeed", ctypes.c_uint64)] + [(f"_c{i}", ctypes.c_uint64) for i in range(18)]
+
+
+class AdaptersStuck(StepFailed):
+    """Windows doesn't answer the network adapter list (a network driver is stuck)."""
+
+
+class _If:
+    """One adapter, with the fields the tool uses (same names as the old MIB_IFROW)."""
+    def __init__(self, index, typ, up, descr):
+        self.dwIndex, self.dwType, self.descr = index, typ, descr
+        self.dwOperStatus = IF_OPER_OPERATIONAL if up else 0
+
+
+def _adapters_v2():
+    """GetIfTable2Ex without statistics: doesn't ask each driver for traffic counters,
+    which is what hangs when one network driver is stuck."""
+    tbl = ctypes.c_void_p()
+    rc = iphlpapi.GetIfTable2Ex(2, ctypes.byref(tbl))   # MibIfTableNormalWithoutStatistics
     if rc != NO_ERROR:
-        raise OSError(f"GetIfEntry({index}) failed with {rc}")
+        raise OSError(f"GetIfTable2Ex failed with {rc}")
+    try:
+        n = ctypes.cast(tbl, ctypes.POINTER(ctypes.c_uint32)).contents.value
+        rows = (MIB_IF_ROW2 * n).from_address(tbl.value + 8)
+        return [_If(r.InterfaceIndex, r.Type, r.OperStatus == 1, r.Description) for r in rows]
+    finally:
+        iphlpapi.FreeMibTable(tbl)
+
+
+def _adapters_v1():
+    out_ = []
+    for r in _read_table(iphlpapi.GetIfTable, MIB_IFROW):
+        raw = bytes(r.bDescr[: min(r.dwDescrLen, 256)])
+        d = raw.split(b"\x00")[0].decode("mbcs", errors="replace").strip()
+        out_.append(_If(r.dwIndex, r.dwType, r.dwOperStatus in (IF_OPER_CONNECTED, IF_OPER_OPERATIONAL), d))
+    return out_
+
+
+_ADAPTERS = {"t": 0.0, "rows": None, "busy": None}
+
+
+def adapters(max_age=1.0, timeout=10):
+    """The adapter list, with a time limit: a stuck network driver can make Windows
+    hang on this forever - then we say so instead of hanging with it."""
+    if _ADAPTERS["rows"] is not None and time.time() - _ADAPTERS["t"] < max_age:
+        return _ADAPTERS["rows"]
+    busy = _ADAPTERS["busy"]
+    if busy is not None and busy.is_alive():
+        raise AdaptersStuck("Windows still isn't answering the network adapter list")
+    res = {}
+
+    def work():
+        try:
+            try:
+                res["v"] = _adapters_v2()
+            except (AttributeError, OSError):
+                res["v"] = _adapters_v1()            # older Windows
+        except Exception as e:
+            res["e"] = e
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        _ADAPTERS["busy"] = t
+        log(f"network adapter list: no answer from Windows in {timeout}s")
+        raise AdaptersStuck("Windows isn't answering the network adapter list - a network driver "
+                            "seems stuck (often a VPN or virtual adapter). Restart the PC; if it "
+                            "keeps happening, update the network / VPN drivers")
+    if "e" in res:
+        raise res["e"]
+    _ADAPTERS.update(t=time.time(), rows=res["v"])
+    return res["v"]
+
+
+def if_table():
+    return adapters()
+
+
+def if_row(index: int):
+    r = next((a for a in adapters() if a.dwIndex == index), None)
+    if r is None:
+        raise OSError(f"no adapter with index {index}")
     return r
 
 
-def if_descr(r: MIB_IFROW) -> str:
+def if_descr(r) -> str:
+    if hasattr(r, "descr"):
+        return r.descr
     raw = bytes(r.bDescr[: min(r.dwDescrLen, 256)])
     return raw.split(b"\x00")[0].decode("mbcs", errors="replace").strip()
 
@@ -1206,16 +1296,27 @@ def internet_interfaces():
     return result
 
 
-def tunnel_adapter():
-    """Description of the Ivanti adapter if it is up, else None."""
+_LAST_TUNNEL = [None]
+
+
+def tunnel_adapter(strict=False):
+    """Description of the Ivanti adapter if it is up, else None.
+    If Windows doesn't answer: strict -> raise AdaptersStuck, else the last known answer."""
     try:
+        found = None
         for r in if_table():
             d = if_descr(r)
             if re.search(ADAPTER_MATCH, d, re.I) and r.dwOperStatus in (IF_OPER_CONNECTED, IF_OPER_OPERATIONAL):
-                return re.sub(r"-\w+ .*$", "", d)   # drop filter-driver suffixes
+                found = re.sub(r"-\w+ .*$", "", d)   # drop filter-driver suffixes
+                break
+        _LAST_TUNNEL[0] = found
+        return found
+    except AdaptersStuck:
+        if strict:
+            raise
+        return _LAST_TUNNEL[0]
     except Exception:
-        pass
-    return None
+        return None
 
 
 # ------------------------------------------------------------- route set ---
@@ -2822,6 +2923,15 @@ def mode_connect(routes_only=False, watch=False):
         ensure_secret()
     pre = None
     log("checking network adapters")
+    if DASH:
+        DASH.act = {"verb": "Starting", "detail": "checking network adapters", "t0": time.perf_counter()}
+    try:
+        up = tunnel_adapter(strict=True)
+        log(f"network adapters: ok (tunnel {'up' if up else 'down'})")
+    except AdaptersStuck as e:
+        finish(False, t0, str(e) + ".")
+    if DASH:
+        DASH.act = None
     if not routes_only and ROUTES_BEFORE_CONNECT and not tunnel_adapter():
         pre = step_routes(why="adding routes before connecting, so internet keeps working when the tunnel comes up")
     if not routes_only and not step_vpn():
