@@ -1,0 +1,24 @@
+Button     'Menu'                                     id= class=DynamicAutomationPeer
+Text       'No Active\nConnections'                   id= class=TextBlock
+Text       'Hide Inactive Connections'                id= class=TextBlock
+Button     'Add Connection'                           id= class=DynamicAutomationPeer
+Group      'Connection Name Office'                   id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Office'                                   id= class=TextBlock
+Group      'Connection Name Test'                     id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Test'                                     id= class=TextBlock
+Button     'Collapse Right Panel'                     id= class=DynamicAutomationPeer
+Text       'Connection Details'                       id= class=TextBlock
+Button     'Connection Information'                   id= class=DynamicAutomationPeer
+Text       'Name'                                     id= class=DynamicAutomationPeer
+Text       'Name'                                     id= class=TextBlock
+Text       'Office'                                   id= class=TextBlock
+Text       'Status, Suspended'                        id= class=DynamicAutomationPeer
+Text       'Status'                                   id= class=TextBlock
+Text       'Suspended'                                id= class=TextBlock
+Text       'Connection source'                        id= class=TextBlock
+Text       'Manual'                                   id= class=TextBlock
+Button     'Disconnect'                               id= class=DynamicAutomationPeer
+Button     'Resume'                                   id= class=DynamicAutomationPeer
+Button     'Extend Session'                           id= class=DynamicAutomationPeer

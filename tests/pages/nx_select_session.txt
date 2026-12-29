@@ -1,0 +1,13 @@
+Text       'No Active\nConnections'                   id= class=TextBlock
+Text       'Hide Inactive Connections'                id= class=TextBlock
+Text       'Office'                                   id= class=TextBlock
+Text       'Select a Session'                         id= class=TextBlock
+Text       'This connection requires that a session be selected\n\nWarning: You have the maximum number of sessions running. Select a session and click Connect to terminate it and create a new session. Click Cancel to keep the existing sessions.' id= class=TextBlock
+Pane       'Select a Session selection table'         id= class=ScrollViewer
+Text       'Sessions'                                 id= class=TextBlock
+Text       'Time'                                     id= class=TextBlock
+Text       '203.0.113.7'                              id= class=TextBlock
+Text       '2026-12-21 05:57:51 Egypt Standard Time'  id= class=TextBlock
+ScrollBar  'Vertical'                                 id= class=ScrollBar
+Text       'Connect'                                  id= class=TextBlock
+Text       'Cancel'                                   id= class=TextBlock

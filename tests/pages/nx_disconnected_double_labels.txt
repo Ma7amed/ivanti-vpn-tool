@@ -1,0 +1,58 @@
+Window     'Ivanti Secure Access Client'              id=TitleBar class=ApplicationFrameTitleBarWindow
+MenuBar    'System'                                   id=SystemMenuBar class=
+MenuItem   'System'                                   id= class=
+Button     'Minimize Ivanti Secure Access Client'     id=Minimize class=
+Button     'Maximize Ivanti Secure Access Client'     id=Maximize class=
+Button     'Close Ivanti Secure Access Client'        id=Close class=
+Window     'Ivanti Secure Access Client'              id= class=Windows.UI.Core.CoreWindow
+Pane       ''                                         id= class=ScrollViewer
+Text       'No Active\nConnections'                   id= class=DynamicAutomationPeer
+Text       'No Active\nConnections'                   id= class=TextBlock
+Button     'Hide Inactive Connections'                id= class=DynamicAutomationPeer
+Custom     ''                                         id= class=DynamicAutomationPeer
+Text       'Hide Inactive Connections'                id= class=TextBlock
+Button     'Add Connection'                           id= class=DynamicAutomationPeer
+Custom     ''                                         id= class=DynamicAutomationPeer
+Group      'Connection Name Office-A' id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Office-A' id= class=TextBlock
+Custom     ''                                         id= class=DynamicAutomationPeer
+Group      'Connection Name Office-B\n' id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Office-B\n'         id= class=TextBlock
+Custom     ''                                         id= class=DynamicAutomationPeer
+Group      'Connection Name Office-C'  id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Office-C'                  id= class=TextBlock
+Custom     ''                                         id= class=DynamicAutomationPeer
+Group      'Connection Name Office-D'                   id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Office-D'                                   id= class=TextBlock
+Custom     ''                                         id= class=DynamicAutomationPeer
+Group      'Connection Name Office-E'                    id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Office-E'                                    id= class=TextBlock
+ScrollBar  'Vertical'                                 id=VerticalScrollBar class=ScrollBar
+Button     'Vertical Small Decrease'                  id=VerticalSmallDecrease class=RepeatButton
+Button     'Vertical Large Decrease'                  id=VerticalLargeDecrease class=RepeatButton
+Button     'Vertical Large Increase'                  id=VerticalLargeIncrease class=RepeatButton
+Button     'Vertical Small Increase'                  id=VerticalSmallIncrease class=RepeatButton
+Button     'Connect'                                  id= class=DynamicAutomationPeer
+Text       'Connect'                                  id= class=TextBlock
+Pane       ''                                         id= class=ScrollViewer
+Button     'Connection Information'                   id= class=DynamicAutomationPeer
+Text       'Connection Information'                   id= class=TextBlock
+Text       'Name'                                     id= class=DynamicAutomationPeer
+Text       'Name'                                     id= class=TextBlock
+Text       'Office-D'                                   id= class=TextBlock
+Text       'Status'                                   id= class=DynamicAutomationPeer
+Text       'Status'                                   id= class=TextBlock
+Text       'Disconnected'                             id= class=TextBlock
+Text       'Connection source'                        id= class=DynamicAutomationPeer
+Text       'Connection source'                        id= class=TextBlock
+Text       'Manual'                                   id= class=TextBlock
+Text       'Server URL'                               id= class=TextBlock
+Text       'https://vpn.example.com/support'        id= class=TextBlock
+Text       'Connection Details'                       id= class=TextBlock
+Button     'Collapse Right Panel'                     id= class=DynamicAutomationPeer
+Pane       ''                                         id= class=ApplicationFrameInputSinkWindow

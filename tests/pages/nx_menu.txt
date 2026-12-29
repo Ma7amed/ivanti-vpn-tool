@@ -1,0 +1,22 @@
+Window     'Ivanti Secure Access Client'              id=TitleBar class=ApplicationFrameTitleBarWindow
+MenuBar    'System'                                   id=SystemMenuBar class=
+MenuItem   'System'                                   id= class=
+Button     'Minimize Ivanti Secure Access Client'     id=Minimize class=
+Button     'Maximize Ivanti Secure Access Client'     id=Maximize class=
+Button     'Close Ivanti Secure Access Client'        id=Close class=
+Window     'Ivanti Secure Access Client'              id= class=Windows.UI.Core.CoreWindow
+Pane       ''                                         id= class=ScrollViewer
+Text       'No Active\nConnections'                   id= class=TextBlock
+Text       'Hide Inactive Connections'                id= class=TextBlock
+Text       'Office'                                       id= class=TextBlock
+Text       'Test'                                     id= class=TextBlock
+Menu       'Context menu'                             id= class=DynamicAutomationPeer
+Custom     'Connect'                                  id= class=DynamicAutomationPeer
+Text       'Connect'                                  id= class=TextBlock
+Custom     'Connection Details'                       id= class=DynamicAutomationPeer
+Text       'Connection Details'                       id= class=TextBlock
+Custom     'Edit'                                     id= class=DynamicAutomationPeer
+Text       'Edit'                                     id= class=TextBlock
+Custom     'Delete'                                   id= class=DynamicAutomationPeer
+Text       'Delete'                                   id= class=TextBlock
+Pane       ''                                         id= class=ApplicationFrameInputSinkWindow

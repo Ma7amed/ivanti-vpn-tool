@@ -1,0 +1,51 @@
+Window     'Ivanti Secure Access Client'              id=TitleBar class=ApplicationFrameTitleBarWindow
+MenuBar    'System'                                   id=SystemMenuBar class=
+MenuItem   'System'                                   id= class=
+Button     'Minimize Ivanti Secure Access Client'     id=Minimize class=
+Button     'Maximize Ivanti Secure Access Client'     id=Maximize class=
+Button     'Close Ivanti Secure Access Client'        id=Close class=
+Window     'Ivanti Secure Access Client'              id= class=Windows.UI.Core.CoreWindow
+Button     'Menu'                                     id= class=DynamicAutomationPeer
+Pane       ''                                         id= class=ScrollViewer
+Text       '1Active Connection'                       id= class=DynamicAutomationPeer
+Text       '1'                                        id= class=TextBlock
+Text       'Active Connection'                        id= class=TextBlock
+Button     'Hide Inactive Connections'                id= class=DynamicAutomationPeer
+Text       'Hide Inactive Connections'                id= class=TextBlock
+Button     'Add Connection'                           id= class=DynamicAutomationPeer
+Group      'Connection Name Office'                       id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Button     'Connection Status'                        id= class=DynamicAutomationPeer
+Text       'Office'                                       id= class=TextBlock
+Group      'Connection Name Test'                     id= class=DynamicAutomationPeer
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer
+Text       'Test'                                     id= class=TextBlock
+Button     'Collapse Right Panel'                     id= class=DynamicAutomationPeer
+Text       'Connection Details'                       id= class=TextBlock
+Pane       ''                                         id= class=ScrollViewer
+Button     'Connection Information'                   id= class=DynamicAutomationPeer
+Text       'Connection Information'                   id= class=TextBlock
+Text       'Name'                                     id= class=DynamicAutomationPeer
+Text       'Name'                                     id= class=TextBlock
+Text       'Office'                                       id= class=TextBlock
+Text       'Status, Connected'                        id= class=DynamicAutomationPeer
+Text       'Status'                                   id= class=TextBlock
+Text       'Connected'                                id= class=TextBlock
+Text       'Connection source'                        id= class=DynamicAutomationPeer
+Text       'Connection source'                        id= class=TextBlock
+Text       'Manual'                                   id= class=TextBlock
+Text       'Server URL'                               id= class=TextBlock
+Text       'vpn.example.com/support'                id= class=TextBlock
+Text       'Connection Status'                        id= class=TextBlock
+Text       'Compliance'                               id= class=DynamicAutomationPeer
+Text       'Compliance'                               id= class=TextBlock
+Text       'Meets security policies'                  id= class=TextBlock
+Button     'Advanced Details'                         id= class=DynamicAutomationPeer
+Text       'Advanced Details'                         id= class=TextBlock
+Button     'Disconnect'                               id= class=DynamicAutomationPeer
+Text       'Disconnect'                               id= class=TextBlock
+Button     'Suspend'                                  id= class=DynamicAutomationPeer
+Text       'Suspend'                                  id= class=TextBlock
+Button     'Extend Session'                           id= class=DynamicAutomationPeer
+Text       'Extend Session'                           id= class=TextBlock
+Pane       ''                                         id= class=ApplicationFrameInputSinkWindow

@@ -25,6 +25,9 @@ jobs:
           $v = (Select-String -Path vpn.py -Pattern '^TOOL_VERSION\s*=\s*"(\d+(?:\.\d+)?)"').Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != TOOL_VERSION v$v" }
 
+      - name: Run the tests (a failure stops the release build)
+        run: python -X utf8 -m unittest discover -s tests
+
       - name: Build the Win+R launcher (tiny C program)
         shell: pwsh
         run: |

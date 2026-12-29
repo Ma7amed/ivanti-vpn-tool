@@ -132,6 +132,8 @@ The secret is stored in **Windows Credential Manager** (per user), never in a fi
 | `vpn profile` | Choose which Ivanti connection to use | |
 | `vpn install` | Create the `Win + R` launchers (`vpn`, `vpnoff`) | |
 | `vpn update` | Update to the latest version from GitHub | |
+| `vpn rollback` | Go back to the version before the last update | |
+| `vpn report` | Collect a bug report zip (private details removed) | |
 | `vpn inspect` | Dump the Ivanti window controls (for troubleshooting) | |
 | `vpn help` | Show the command list | |
 
@@ -140,21 +142,22 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-╭──────────────────────────────────────────────────────────────╮
-│ ✻ VPN Tool  v20261211                                        │
-│   mode: connect + watch & auto-reconnect                     │
-╰──────────────────────────────────────────────────────────────╯
+  VPN TOOL   v20261229.7
+             connect + split-tunnel
+             github.com/Ma7amed/ivanti-vpn-tool
+  ───────────────────────────────────────────────────────────
 
-  VPN        ● Connected · Office · Juniper Networks Virtual Adapter
-  Routes     ● 51 routes via Wi-Fi · 192.168.1.1 · already in place
-  Internet   ● Reachable via Wi-Fi · 47 ms
-  Watch      ● connected · up 2h 13m · 1 reconnect
+  status
+  ├ ● Routes    51 routes via Wi-Fi · 192.168.1.1 · already in place
+  ├ ● Internet  Reachable via Wi-Fi · 47 ms
+  ├ ● VPN       Connected · Juniper Networks Virtual Adapter   12s
+  └ ✻ Watch     connected · up 2h 13m · 1 reconnect
 
-  Recent
-  12:17:38  ● VPN dropped - reconnecting
-  12:19:19  ● Back online after 1m 41s
+  recent
+  │ 12:17:38  ● VPN dropped - reconnecting
+  └ 12:19:19  ● Back online after 1m 41s
 
-✻ Watching… (esc to stop · r to redraw)
+  esc to stop · r to redraw
 ```
 
 `Esc` stops · `R` redraws · the window title shows the state too.
@@ -204,7 +207,11 @@ vpn update
 
 Downloads the latest `vpn.py` (or `vpn.exe`) from this repository, shows what changed and keeps the previous version as `vpn.py.bak`. Prefer downloading by hand? Run the new `vpn.exe` once — it offers to replace your Win+R copy. Normal runs also check once a day and show a hint when an update is available.
 
+Problems after an update? `vpn rollback` brings the previous version back, and that update isn't suggested again.
+
 ## Troubleshooting
+
+**Reporting a problem:** open the Ivanti window where it got stuck, run `vpn report`, and attach the zip from your Downloads folder to an [issue](https://github.com/Ma7amed/ivanti-vpn-tool/issues). Connection names, servers, addresses, user and PC names and codes are replaced automatically — please still look through it before sharing.
 
 <details>
 <summary><b><code>Win + R → vpn</code> still starts an old tool</b></summary>

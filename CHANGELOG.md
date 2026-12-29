@@ -2,6 +2,12 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.7] - 2026-12-29
+- New `vpn report`: one zip with the versions, routes, log and open Ivanti windows for bug reports - connection names, servers, addresses, user/PC names and codes are replaced first
+- New `vpn rollback`: go back to the version before the last update; the version you left isn't suggested again
+- `vpn inspect` also shows positions and which controls are disabled
+- Automatic tests: whole Ivanti logins are replayed from real (anonymised) pages on every push and before every release
+
 ## [20261229.6] - 2026-12-29
 - `vpn update`, `vpn profile`, `vpn setup`, `vpn install`, `vpn help`… use the new style too: the VPN TOOL logo header, steps as a tree, the picker as a tree, quiet grey details
 

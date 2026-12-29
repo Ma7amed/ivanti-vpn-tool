@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.6"
+TOOL_VERSION = "20261229.7"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2925,6 +2925,11 @@ def changes_since(version, upto=None):
     return lines
 
 
+def update_wanted(ver, settings) -> bool:
+    """Suggest `ver`? Not if it's older, or the very version you rolled back from."""
+    return bool(ver) and ver_key(ver) > ver_key(TOOL_VERSION) and ver != settings.get("skip_update")
+
+
 def background_update_check():
     """Quietly check once a day; show a hint if a newer version exists."""
     if not UPDATE_CHECK_HOURS or not UPDATE_REPO:
@@ -2932,7 +2937,7 @@ def background_update_check():
     st = load_settings()
     if time.time() - st.get("update_checked", 0) < UPDATE_CHECK_HOURS * 3600:
         newer = st.get("update_available")
-        if newer and ver_key(newer) > ver_key(TOOL_VERSION):
+        if update_wanted(newer, st):
             say(f"Update available: v{newer} - run  vpn update", WHITE, ACCENT)
         return
 
@@ -2940,7 +2945,7 @@ def background_update_check():
         with contextlib.suppress(Exception):
             ver, _ = remote_version()
             save_settings(update_checked=time.time(), update_available=ver)
-            if ver_key(ver) > ver_key(TOOL_VERSION):
+            if update_wanted(ver, st):
                 say(f"Update available: v{ver} - run  vpn update", WHITE, ACCENT)
     threading.Thread(target=work, daemon=True).start()
 
@@ -2990,8 +2995,10 @@ def mode_update():
             return
         for line in changes_since(TOOL_VERSION, ver)[:12]:
             s.note(line)
+        save_settings(previous_version=TOOL_VERSION, skip_update=None)
         if running_installed():
             save_settings(installed_version=ver)
+        s.note("problems with it?  vpn rollback  brings this one back")
         s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as vpn.exe.old")
         out()
         # old-style install (the big exe sits in WindowsApps): let the new version switch
@@ -3037,8 +3044,10 @@ def mode_update():
         return
     for line in changes_since(TOOL_VERSION, ver)[:12]:
         s.note(line)
+    save_settings(previous_version=TOOL_VERSION, skip_update=None)
     if running_installed():
         save_settings(installed_version=ver)
+    s.note("problems with it?  vpn rollback  brings this one back")
     s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version saved as vpn.py.bak")
     out()
 
@@ -3231,57 +3240,290 @@ def _proc_name(pid):
         return "?"
 
 
-def mode_inspect():
-    """Dump every Ivanti-looking window, whichever program owns it (Classic = Pulse.exe,
-    New-UX may be another process)."""
-    if not ensure_packages(["pywinauto"]):
-        return
+def dump_ivanti_windows():
+    """Every Ivanti-looking window as [(header, [control lines])], whichever program owns it
+    (Classic = Pulse.exe, New-UX = ApplicationFrameHost.exe). Edit boxes only say filled/empty."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         from pywinauto import Desktop
+    res = []
+    for w in Desktop(backend="uia").windows():
+        try:
+            title = w.window_text() or ""
+            pid = w.element_info.process_id
+            exe = _proc_name(pid)
+        except Exception:
+            continue
+        if not looks_like_ivanti(title, exe):
+            continue
+        info = w.element_info
+        head = (f"{title or '(no title)'}  process={exe} pid={pid} class={info.class_name} "
+                f"framework={getattr(info, 'framework_id', '?')}")
+        try:
+            kids = w.descendants()
+        except Exception as e:
+            res.append((head, [f"could not read controls: {e}"]))
+            continue
+        lines = []
+        for c in kids:
+            i = c.element_info
+            extra = ""
+            if i.control_type == "Edit":
+                with contextlib.suppress(Exception):
+                    extra += "  <filled>" if c.get_value() else "  <empty>"
+            with contextlib.suppress(Exception):
+                if not c.is_enabled():
+                    extra += "  [disabled]"
+            with contextlib.suppress(Exception):
+                r = c.rectangle()
+                extra += f"  @{r.left},{r.top},{r.right},{r.bottom}"
+            lines.append(f"{i.control_type:<10} {i.name!r:<42} id={i.automation_id} class={i.class_name}{extra}")
+        res.append((head, lines or ["(no controls exposed)"]))
+    return res
+
+
+def mode_inspect():
+    """Show the controls of every open Ivanti window."""
+    if not ensure_packages(["pywinauto"]):
+        return
     subprocess.Popen([pulse_exe(), "-show"])
     say("Open each Ivanti window, press Enter to dump it, q + Enter to quit.", GREY, ACCENT)
     while input(f"\n{fg(ACCENT)}>{RESET} ").strip().lower() != "q":
-        found = 0
         try:
-            wins = Desktop(backend="uia").windows()
+            wins = dump_ivanti_windows()
         except Exception as e:
             out(f"  {fg(RED)}could not list windows: {e}{RESET}")
             continue
-        for w in wins:
-            try:
-                title = w.window_text() or ""
-                pid = w.element_info.process_id
-                exe = _proc_name(pid)
-            except Exception:
-                continue
-            if not looks_like_ivanti(title, exe):
-                continue
-            found += 1
-            info = w.element_info
-            out(f"\n{fg(GREEN)}●{RESET} {BOLD}{title or '(no title)'}{RESET}  "
-                f"{fg(GREY)}process={exe} pid={pid} class={info.class_name} "
-                f"framework={getattr(info, 'framework_id', '?')}{RESET}")
-            first = True
-            try:
-                kids = w.descendants()
-            except Exception as e:
-                out(f"     {fg(RED)}could not read controls: {e}{RESET}")
-                continue
-            if not kids:
-                out(f"     {fg(YELLOW)}(no controls exposed){RESET}")
-            for c in kids:
-                i = c.element_info
-                val = ""
-                if i.control_type == "Edit":
-                    with contextlib.suppress(Exception):
-                        val = "  <filled>" if c.get_value() else "  <empty>"
-                pre = f"  {fg(GREY)}{G['elbow']}{RESET}  " if first else "     "
-                first = False
-                out(f"{pre}{i.control_type:<10} {fg(GREY)}{i.name!r:<42} "
-                    f"id={i.automation_id} class={i.class_name}{val}{RESET}")
-        if not found:
+        for head, lines in wins:
+            out(f"\n{fg(GREEN)}●{RESET} {BOLD}{head}{RESET}")
+            for k, line in enumerate(lines):
+                out((f"  {fg(GREY)}{G['elbow']}{RESET}  " if k == 0 else "     ") + line)
+        if not wins:
             out(f"  {fg(YELLOW)}no Ivanti windows found - is one open on screen?{RESET}")
+
+
+# ---------------------------------------------------------------- report ---
+REPORT_LOG_LINES = 4000
+
+
+class Redactor:
+    """Replaces private details with stable placeholders (the same name always gets the
+    same number), so a report stays readable but can be passed on."""
+
+    def __init__(self, connections=(), hosts=(), user="", machine="", domain="", home=""):
+        self.words = []                                  # [(regex, replacement)]
+        self.ips = {}
+        for k, h in enumerate(sorted({h for h in hosts if h}, key=len, reverse=True), 1):
+            self._add(h, f"<server-{k}>")
+        if home:
+            self._add(home, "<home>")
+        for n, name in enumerate(dict.fromkeys(c.strip() for c in connections if c and c.strip()), 1):
+            self._add(name, f"<connection-{n}>", ignore_case=False)
+        for val, label in ((machine, "<pc>"), (user, "<user>"), (domain, "<domain>")):
+            if val and len(val) > 2:
+                self._add(val, label)
+
+    def _add(self, text, label, ignore_case=True):
+        self.words.append((len(text), re.compile(r"(?<![A-Za-z0-9])" + re.escape(text) + r"(?![A-Za-z0-9])",
+                                                 re.I if ignore_case else 0), label))
+        self.words.sort(key=lambda w: -w[0])             # longest first: 'TE-2' before 'TE'
+
+    def _ip(self, m):
+        ip = m.group(0)
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        if ip in [h for h, _ in CHECK_TARGETS] or a in ipaddress.ip_network("192.168.0.0/16") or \
+                a.is_loopback or a.is_unspecified:
+            return ip                                    # home-router style addresses say nothing
+        kind = "internal" if a.is_private else "public"
+        return self.ips.setdefault(ip, f"<{kind}-ip-{len(self.ips) + 1}>")
+
+    def __call__(self, text):
+        text = ANSI_RE.sub("", text)
+        text = re.sub(r"(sent token )[\d ]+\d", r"\1<code>", text)
+        text = re.sub(r"(?i)(secret=)[A-Z2-7]+", r"\1<secret>", text)
+        text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>", text)
+        for _, rx, label in self.words:
+            text = rx.sub(label, text)
+        text = re.sub(r"(?i)(https?://)(?!github\.com|<)[^\s/'\"]+", r"\1<server>", text)
+        return re.sub(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", self._ip, text)
+
+
+def file_version(path):
+    """File version of a Windows program ('22.8.6.44527'), or '?'."""
+    try:
+        ver = ctypes.windll.version
+        n = ver.GetFileVersionInfoSizeW(path, None)
+        buf = ctypes.create_string_buffer(n)
+        if not n or not ver.GetFileVersionInfoW(path, 0, n, buf):
+            return "?"
+        val, size = ctypes.c_void_p(), wintypes.UINT()
+        if not ver.VerQueryValueW(buf, "\\", ctypes.byref(val), ctypes.byref(size)):
+            return "?"
+        d = ctypes.cast(val, ctypes.POINTER(wintypes.DWORD * 4)).contents
+        return f"{d[2] >> 16}.{d[2] & 0xFFFF}.{d[3] >> 16}.{d[3] & 0xFFFF}"
+    except Exception:
+        return "?"
+
+
+def report_summary(windows):
+    """[(label, value)] - what a bug report always needs."""
+    def safe(fn):
+        try:
+            return fn()
+        except Exception as e:
+            return f"? ({type(e).__name__}: {e})"
+
+    def windows_version():
+        v = sys.getwindowsversion()
+        return f"{'11' if v.build >= 22000 else v.major} (build {v.build})"
+
+    def routes():
+        nif = internet_interfaces()[0]
+        want, dele, add = plan(nif, forward_table())
+        return f"{len(want) - len(add)} of {len(want)} in place, {len(dele)} to remove"
+
+    keep = {k: v for k, v in load_settings().items() if k != "profile"}
+    return [
+        ("tool", f"v{TOOL_VERSION} · " + ("vpn.exe" if FROZEN else f"vpn.py on Python {sys.version.split()[0]}")
+         + (" · installed copy" if safe(running_installed) is True else " · not the installed copy")),
+        ("windows", safe(windows_version)),
+        ("terminal", "Windows Terminal" if os.environ.get("WT_SESSION") else "classic console"),
+        ("ivanti", safe(lambda: file_version(pulse_exe()))),
+        ("ivanti ui", "New-UX" if any("ApplicationFrame" in h for h, _ in windows) else
+         "Classic" if windows else "no window open"),
+        ("connections", str(len(ivanti_profiles()))),
+        ("vpn tunnel", safe(lambda: tunnel_adapter(strict=True) or "down")),
+        ("routes", safe(routes)),
+        ("adapters", safe(lambda: "; ".join(sorted({r.descr for r in adapters()
+                                                    if r.dwOperStatus == IF_OPER_OPERATIONAL})))),
+        ("settings", json.dumps(keep, sort_keys=True)),
+    ]
+
+
+def read_log_tail(lines=REPORT_LOG_LINES):
+    rows = []
+    for path in (LOG_FILE + ".1", LOG_FILE):
+        with contextlib.suppress(OSError):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                rows += f.read().splitlines()
+    return rows[-lines:]
+
+
+def build_report(windows, summary, log_lines, redact):
+    """{file name: text} of the report, everything passed through `redact`."""
+    dump = "\n\n".join("\n".join([f"● {head}"] + [f"     {x}" for x in lines]) for head, lines in windows)
+    files = {
+        "summary.txt": "\n".join(f"{k:<12} {v}" for k, v in summary),
+        "vpn.log": "\n".join(log_lines),
+        "ivanti-windows.txt": dump or "no Ivanti window was open",
+    }
+    return {name: redact(text) + "\n" for name, text in files.items()}
+
+
+def mode_report():
+    """One zip for bug reports: summary + log + open Ivanti windows, private details removed."""
+    import zipfile
+    if not ensure_packages(["pywinauto"]):
+        return
+    s = Step("Report", "", "Collecting")
+    windows = []
+    try:
+        s.update("reading the open Ivanti windows")
+        windows = dump_ivanti_windows()
+        if not windows:
+            subprocess.Popen([pulse_exe(), "-show"])
+            time.sleep(3)
+            windows = dump_ivanti_windows()
+    except Exception as e:
+        s.note(f"couldn't read Ivanti's windows: {e}", YELLOW)
+    s.update("collecting versions, routes and the log")
+    summary, log_lines = report_summary(windows), read_log_tail()
+    profs = ivanti_profiles()
+    names = [n for n, _ in profs] + [load_settings().get("profile") or ""]
+    for text in [h for h, _ in windows] + [x for _, ls in windows for x in ls]:
+        names += re.findall(r"'Connection Name ([^']+?)(?:\\n)?'", text) + \
+            re.findall(r"(?:Connect to|Advanced details): ([^'\s]+)", text)
+    redact = Redactor(names, [h for _, h in profs], user=getpass.getuser(),
+                      machine=os.environ.get("COMPUTERNAME", ""), domain=os.environ.get("USERDOMAIN", ""),
+                      home=os.path.expanduser("~"))
+    files = build_report(windows, summary, log_lines, redact)
+    folder = os.path.join(os.path.expanduser("~"), "Downloads")
+    if not os.path.isdir(folder):
+        folder = os.path.expanduser("~")
+    path = os.path.join(folder, f"vpn-report-{time.strftime('%Y%m%d-%H%M%S')}.zip")
+    try:
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, text in files.items():
+                z.writestr(name, text)
+    except OSError as e:
+        s.fail(f"couldn't write the report: {e}")
+        return
+    s.note(f"summary · {len(log_lines)} log lines · {len(windows)} Ivanti window(s)")
+    s.note("removed: names, servers, addresses, codes - still, have a look before you share it")
+    s.ok(path)
+    out()
+    with contextlib.suppress(Exception):
+        subprocess.Popen(f'explorer /select,"{path}"')
+
+
+# -------------------------------------------------------------- rollback ---
+def script_version(path):
+    """TOOL_VERSION inside a vpn.py file, or None if it isn't a usable copy of the tool."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        m = re.search(rb'^TOOL_VERSION\s*=\s*"(\d+(?:\.\d+)?)"', raw, re.M)
+        compile(raw, "vpn.py", "exec")
+        return m.group(1).decode() if m else None
+    except (OSError, SyntaxError, ValueError):
+        return None
+
+
+def swap_files(a, b):
+    """Exchange two files. Works on a running exe (renaming is allowed, overwriting isn't)."""
+    tmp = a + ".swap"
+    with contextlib.suppress(OSError):
+        os.remove(tmp)
+    os.replace(a, tmp)
+    try:
+        os.replace(b, a)
+    except OSError:
+        os.replace(tmp, a)                       # put it back: never leave nothing behind
+        raise
+    os.replace(tmp, b)
+
+
+def mode_rollback():
+    """Go back to the version before the last update (the two copies are swapped)."""
+    s = Step("Rollback", "", "Restoring")
+    if FROZEN:
+        cur, old = sys.executable, sys.executable + ".old"
+        ver = load_settings().get("previous_version")
+    else:
+        cur = os.path.abspath(sys.argv[0])
+        old = cur + ".bak"
+        ver = script_version(old) if os.path.exists(old) else None
+    if not os.path.exists(old):
+        s.fail("no previous version saved - it is kept from the next  vpn update  on")
+    elif not FROZEN and not ver:
+        s.fail(f"the saved copy is damaged - nothing changed ({old})")
+    elif ver == TOOL_VERSION:
+        s.warn(f"the saved copy is also v{ver} - nothing to go back to")
+    else:
+        try:
+            swap_files(cur, old)
+        except OSError as e:
+            s.fail(f"couldn't swap the files: {e} - nothing changed")
+        else:
+            save_settings(previous_version=TOOL_VERSION, skip_update=TOOL_VERSION,
+                          **({"installed_version": ver} if ver and running_installed() else {}))
+            s.note(f"v{TOOL_VERSION} is kept too, and won't be suggested again until a newer one is out")
+            s.note("to go forward again:  vpn update")
+            s.ok(f"v{TOOL_VERSION} → {'v' + ver if ver else 'the previous version'} · start  vpn  again to use it")
+    out()
 
 
 def mode_profile():
@@ -3510,6 +3752,8 @@ def mode_help():
             ("vpn profile", "choose which Ivanti connection to use"),
             ("vpn install", "create the Win+R launchers (vpn, vpnoff)"),
             ("vpn update", "update to the latest version from GitHub"),
+            ("vpn rollback", "go back to the version before the last update"),
+            ("vpn report", "collect a bug report (private details removed)"),
             ("vpn inspect", "dump Ivanti window controls"),
             ("vpn help", "show this list")]
     out(f"  {fg(GREY)}commands{RESET}")
@@ -3524,7 +3768,8 @@ def mode_help():
 MODES = {"connect": "connect + split-tunnel", "watch": "connect + watch & auto-reconnect", "routes": "split-tunnel only",
          "off": "remove routes", "setup": "save TOTP secret", "inspect": "inspect Ivanti",
          "profile": "choose Ivanti connection", "install": "create Win+R launchers",
-         "update": "update from GitHub",
+         "update": "update from GitHub", "rollback": "back to the previous version",
+         "report": "collect a bug report",
          "help": "help"}
 
 
@@ -3677,6 +3922,7 @@ def main():
     try:
         {"connect": mode_connect, "watch": lambda: mode_connect(watch=True), "routes": lambda: mode_connect(routes_only=True),
          "off": mode_off, "setup": mode_setup, "profile": mode_profile, "install": mode_install, "update": mode_update, "inspect": mode_inspect,
+         "report": mode_report, "rollback": mode_rollback,
          "help": mode_help}[mode]()
     except KeyboardInterrupt:
         if Step.current and not Step.current.done:
@@ -3691,7 +3937,8 @@ def main():
             time.sleep(1.5)
     finally:
         out(CURSOR_SHOW if VT else "", end="")
-    if mode in ("update", "setup", "profile", "install", "help", "inspect") and own_window():
+    if mode in ("update", "rollback", "report", "setup", "profile", "install", "help",
+                "inspect") and own_window():
         hold_open()
 
 
