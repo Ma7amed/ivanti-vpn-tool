@@ -73,6 +73,7 @@ class FakeIvanti:
     def __init__(self, script, clock):
         self.script, self.clock, self.k = script, clock, 0
         self.pressed, self.codes, self.since, self.restarts = [], [], clock.now, 0
+        self.tried = []
 
     def goto(self, k):
         self.k, self.since = k, self.clock.now
@@ -100,6 +101,13 @@ class FakeIvanti:
             self.goto(moves[ctl.name])
         return True
 
+    works = ("invoke", "expand", "toggle", "default action", "click")
+
+    def act(self, ctl, how, hwnd=0):
+        """Like Ivanti: accepts every kind of press, but only some have an effect."""
+        self.tried.append(how)
+        return self.press(ctl) if how in self.works else True
+
     def fill(self, hwnd, box, code, step):
         self.codes.append(code)
         return True
@@ -126,7 +134,7 @@ class LoginTest(unittest.TestCase):
         self.ivanti = iv = FakeIvanti(script, clock)
         self.step = FakeStep()
         codes = iter(f"{n:06d}" for n in range(1, 50))
-        patches = dict(time=clock, snapshot=iv.snapshot, press=iv.press, tunnel_adapter=iv.adapter,
+        patches = dict(time=clock, snapshot=iv.snapshot, press=iv.press, act=iv.act, tunnel_adapter=iv.adapter,
                        nx_fill_token=iv.fill, start_pulse=iv.restart, find_newux_hwnd=lambda: 1,
                        esc_pressed=lambda: False, fresh_code=lambda *a: next(codes),
                        screen_unavailable=lambda: "", STATS={"tokens_sent": 0}, WATCHING=False, GUARD=None)
@@ -300,12 +308,36 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(sum(vpn.s_session(load_page(page))), self.H8, page)
         self.assertIsNone(vpn.s_session(load_page("nx_connected")))
 
-    def read(self, script, profile="Office"):
+    def read(self, script, profile="Office", works=FakeIvanti.works, mouse=False):
         clock = Clock()
-        iv = FakeIvanti(script, clock)
+        self.iv = iv = FakeIvanti(script, clock)
+        iv.works = works
         vpn.nx_open_details.missing_since = 0
-        with mock.patch.multiple(vpn, time=clock, snapshot=iv.snapshot, press=iv.press):
-            return vpn.nx_read_session(1, profile, ["Office", "Test"]), iv.pressed
+        with mock.patch.multiple(vpn, time=clock, snapshot=iv.snapshot, press=iv.press, act=iv.act,
+                                 _UNFOLD={"how": None}):
+            return vpn.nx_read_session(1, profile, ["Office", "Test"], mouse=mouse), iv.pressed
+
+    OPEN_CLOSE = [("nx_connected", {"Advanced Details": 1}), ("nx_connected_advanced", {"Connection Information": 0})]
+
+    def test_a_press_that_does_nothing_is_noticed(self):
+        for way in ("expand", "toggle", "default action"):       # real case: invoke is accepted, nothing opens
+            found, _ = self.read(self.OPEN_CLOSE, works=(way,))
+            self.assertEqual(sum(found), self.H8, way)
+            self.assertEqual(self.iv.tried[-1], way)              # and it went straight to what works
+
+    def test_mouse_only_when_allowed_and_last(self):
+        self.assertIsNone(self.read(self.OPEN_CLOSE, works=("click",))[0])
+        self.assertNotIn("click", self.iv.tried)
+        self.assertEqual(sum(self.read(self.OPEN_CLOSE, works=("click",), mouse=True)[0]), self.H8)
+        self.assertEqual(self.iv.tried.index("click"), 4)
+
+    def test_classic_menu_lookup(self):
+        file_menu = [("&Connections", None, [("Disconnect", 11, None), ("Suspend", 12, None),
+                                             ("Ad&vanced Connection Details...\tF4", 13, None), ("Delete", 14, None)]),
+                     ("Close", 20, None)]
+        look = dict(count=len, text=lambda m, k: m[k][0], sub=lambda m, k: m[k][2], item_id=lambda m, k: m[k][1])
+        self.assertEqual(vpn.find_menu_item(file_menu, "Advanced Connection Details", **look)[0], 13)
+        self.assertEqual(vpn.find_menu_item(file_menu[1:], "Advanced Connection Details", **look), (None, ["Close"]))
 
     def test_reads_and_folds_the_details_away_again(self):
         found, pressed = self.read([("nx_connected", {"Advanced Details": 1}),
@@ -326,9 +358,9 @@ class SessionTest(unittest.TestCase):
         self.assertNotIn("Advanced Details", pressed)
 
     # ---- the real watch loop on a simulated clock
-    def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True):
+    def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None):
         clock = Clock()
-        t0, settings, events, rows = clock.now, {}, [], []
+        t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
         vpnstate = {"since": clock.now, "logins": [], "cuts": 0}
         keys = [(t0 + t, k) for t, k in keys] + [(t0 + hours * 3600, "\x1b")]
 
@@ -350,7 +382,7 @@ class SessionTest(unittest.TestCase):
                 vpnstate["since"], vpnstate["cuts"] = None, vpnstate["cuts"] + 1
             return disconnects
 
-        def read(profile, names):
+        def read(profile, names, known=False):
             used = clock.now - vpnstate["since"]
             return (limit - used, used) if readable else None
 
@@ -358,8 +390,8 @@ class SessionTest(unittest.TestCase):
             rows, flash, act, idle = {}, None, None, ""
             def set_row(self, label, color, text, secs=None):
                 self.rows[label] = (color, text, secs)
-                if label == "Watch" and (not rows or rows[-1] != text.split(" · session")[-1]):
-                    rows.append(text.split(" · session")[-1])
+                if label == "Watch" and text not in rows:
+                    rows.append(text)
             def event(self, text, color=None):
                 events.append((round(clock.now - t0), text))
             redraw = lambda self: None
@@ -412,6 +444,15 @@ class SessionTest(unittest.TestCase):
         texts = self.watch(readable=False)
         self.assertIn("VPN dropped - reconnecting", texts)
         self.assertFalse(any("session" in t for t in texts))
+
+    def test_restarting_the_tool_keeps_the_session_end(self):
+        now = Clock().now
+        saved = {"session_limits": {"Office": self.H8}, "last_login": {"profile": "Office", "at": now - 3600}}
+        self.watch(readable=False, start_now=False, hours=1, settings=saved)
+        self.assertIn("session ends ~" + time.strftime("%H:%M", time.localtime(now - 3600 + self.H8)), self.rows[-2])
+        saved["last_login"]["profile"] = "Test"                   # another connection's login says nothing
+        self.watch(readable=False, start_now=False, hours=1, settings=saved)
+        self.assertFalse(any("session ends" in r for r in self.rows))
 
     def test_no_code_is_used_twice_across_connects(self):
         clock = Clock()

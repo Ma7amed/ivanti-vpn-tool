@@ -2,6 +2,12 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.11] - 2026-12-29
+- Fixed: the session end wasn't shown because Ivanti ignored the press on Advanced Details. The tool now checks that it really opened and tries other ways if not
+- Classic UI: reads the session time by itself through File > Connections > Advanced Connection Details
+- The session end stays known when you restart the tool ("~04:50" = from the last login, not confirmed by Ivanti)
+- `vpn.log` says why when the session time can't be read
+
 ## [20261229.10] - 2026-12-29
 - Watch mode shows when the server will end the session ("session ends 04:50"), read from Ivanti's own Advanced Details, so it's right for every user's limit. It warns 10 minutes before (`SESSION_WARN_MINUTES`)
 - **c** twice in watch mode: disconnect and log in again for a full new session, e.g. before leaving the laptop for the night

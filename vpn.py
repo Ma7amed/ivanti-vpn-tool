@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.10"
+TOOL_VERSION = "20261229.11"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2197,6 +2197,71 @@ def press(ctl) -> bool:
             ctypes.windll.user32.SetCursorPos(pos.x, pos.y)   # pointer back where you left it
 
 
+def _click_if_visible(ctl, hwnd):
+    """A real click, only if that spot really shows Ivanti (never into a window covering it)."""
+    u32 = ctypes.windll.user32
+    x, y = (ctl.rect[0] + ctl.rect[2]) // 2, ctl.center_y()
+    u32.WindowFromPoint.argtypes, u32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    u32.GetAncestor.argtypes, u32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+    top = u32.GetAncestor(u32.WindowFromPoint(wintypes.POINT(x, y)) or 0, 2)       # GA_ROOT
+    if top != hwnd:
+        raise RuntimeError("covered by another window")
+    pos = wintypes.POINT()
+    u32.GetCursorPos(ctypes.byref(pos))
+    try:
+        u32.SetCursorPos(x, y)
+        u32.mouse_event(2, 0, 0, 0, 0)
+        u32.mouse_event(4, 0, 0, 0, 0)
+        time.sleep(0.05)
+    finally:
+        u32.SetCursorPos(pos.x, pos.y)
+
+
+def act(ctl, how, hwnd=0) -> bool:
+    """Operate a control in one specific way. True = accepted (not: that it did something)."""
+    try:
+        w = ctl.wrap()
+        if how == "invoke":
+            w.iface_invoke.Invoke()
+        elif how == "expand":
+            w.iface_expand_collapse.Expand()
+        elif how == "toggle":
+            w.iface_toggle.Toggle()
+        elif how == "default action":
+            from pywinauto.uia_defines import get_elem_interface
+            get_elem_interface(w.element_info.element, "LegacyIAccessible").DoDefaultAction()
+        else:
+            _click_if_visible(ctl, hwnd)
+        return True
+    except Exception as e:
+        log(f"'{ctl.name}': {how} not possible ({type(e).__name__}: {str(e)[:80]})")
+        return False
+
+
+UNFOLD_WAYS = ("invoke", "expand", "toggle", "default action")
+_UNFOLD = {"how": None}
+
+
+def nx_unfold(hwnd, name, opened, mouse=False):
+    """Open the section `name` and check that it really opened - Ivanti accepts some kinds of
+    press without doing anything. Returns the new snapshot, or None."""
+    ways = sorted(UNFOLD_WAYS + (("click",) if mouse else ()), key=lambda w: w != _UNFOLD["how"])
+    for how in ways:
+        ctl = s_find(snapshot(hwnd), "Button", name)
+        if not ctl or not act(ctl, how, hwnd):
+            continue
+        until = time.time() + 1.5
+        while time.time() < until:
+            time.sleep(0.25)
+            snap = snapshot(hwnd)
+            if opened([c.name for c in snap if c.ctype == "Text"]):
+                log(f"opened '{name}' ({how})")
+                _UNFOLD["how"] = how
+                return snap
+        log(f"'{name}': {how} was accepted but nothing opened")
+    return None
+
+
 # ---- finding Ivanti's windows directly (no desktop-wide scan)
 _EXE_CACHE = {}
 
@@ -2306,13 +2371,14 @@ def nx_details(snap):
     return after("Name"), status
 
 
-def nx_show_name(snap) -> bool:
+def nx_show_name(hwnd, snap) -> bool:
     """With 'Advanced Details' open the panel hides the connection's name: open
-    'Connection Information' again. True if that was pressed."""
+    'Connection Information' again. True if that was needed and worked."""
     texts = [c.name for c in snap if c.ctype == "Text"]
-    if "Connection Details" not in texts or "Name" in texts:
+    if "Connection Details" not in texts or "Name" in texts or \
+            not s_find(snap, "Button", "Connection Information"):
         return False
-    return press(s_find(snap, "Button", "Connection Information"))
+    return nx_unfold(hwnd, "Connection Information", lambda t: "Name" in t) is not None
 
 
 def nx_open_details(hwnd, profile, names, step) -> bool:
@@ -2577,10 +2643,10 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
 
             # ---- details panel / list
             name, status = nx_details(snap)
-            if name is None and not unfolded and nx_show_name(snap):
-                unfolded = True                          # Advanced Details was open
-                time.sleep(0.4)
-                continue
+            if name is None and not unfolded:
+                unfolded = True                          # Advanced Details open? show the name again
+                if nx_show_name(hwnd, snap):
+                    continue
             if (name or "") != (profile or "").strip() and (profile or name is None):
                 if time.time() - last_open > 2:          # don't hammer the menu
                     last_open = time.time()
@@ -2664,43 +2730,54 @@ def nx_panel_of(hwnd, profile, names, until):
         snap = snapshot(hwnd)
         if nx_details(snap)[0] == (profile or "").strip():
             return snap
-        if nx_show_name(snap):
-            time.sleep(0.4)
-        elif time.time() - last_open > 2:
+        if time.time() - last_open > 2:
             last_open = time.time()
+            if nx_show_name(hwnd, snap):
+                continue
             nx_open_details(hwnd, profile, names, _Quiet())
         time.sleep(UI_POLL)
     return None
 
 
-def nx_read_session(hwnd, profile, names, timeout=10):
+def nx_read_session(hwnd, profile, names, mouse=False, timeout=15):
     """Open Advanced Details, read the session times, fold it away again."""
     until = time.time() + timeout
     snap = nx_panel_of(hwnd, profile, names, until)
-    if not snap or not press(s_find(snap, "Button", "Advanced Details")):
+    if not snap:
+        log(f"session time: couldn't open the details of {profile}")
         return None
-    found = None
-    while not found and time.time() < until:
+    snap = nx_unfold(hwnd, "Advanced Details", lambda t: "Session time remaining" in t, mouse)
+    if not snap:
+        log("session time: 'Advanced Details' didn't open in any way")
+        return None
+    found = s_session(snap)
+    while not found and time.time() < until:                 # open, values still loading
         time.sleep(0.4)
         snap = snapshot(hwnd)
         found = s_session(snap)
-    nx_show_name(snap)
+    if not found:
+        log("session time: no usable values in Advanced Details")
+    nx_show_name(hwnd, snap)
     return found
 
 
-def read_session(profile, names):
-    """(seconds left, seconds used) of the running session, or None. Never opens Ivanti: New-UX
-    is read if its window exists, Classic if its 'Advanced details' window is open."""
+def read_session(profile, names, known=False):
+    """(seconds left, seconds used) of the running session, or None. Never starts Ivanti.
+    `known`: the limit is already known, so don't use the mouse or a menu for it."""
     if os.name != "nt" or not profile or screen_unavailable():
         return None
     guard = None
     try:
         _iuia()
         hwnd = find_newux_hwnd()
-        if hwnd:
+        if hwnd and _user_can_see(hwnd):
             guard = FocusGuard(_Quiet()) if FOCUS_GUARD else None
-            return nx_read_session(hwnd, profile, names)
-        return classic_read_session(profile)
+            return nx_read_session(hwnd, profile, names, mouse=not known)
+        found = classic_read_session(profile)
+        if not found and not known:
+            guard = FocusGuard(_Quiet()) if FOCUS_GUARD else None
+            found = classic_open_and_read(profile)
+        return found
     except Exception as e:
         log(f"couldn't read the session time: {type(e).__name__}: {e}")
         return None
@@ -2709,11 +2786,121 @@ def read_session(profile, names):
             guard.stop()
 
 
+def _user_can_see(hwnd) -> bool:
+    return bool(ctypes.windll.user32.IsWindowVisible(hwnd))
+
+
+# ---- Classic: File > Connections > Advanced Connection Details...
+def classic_details_window(profile):
+    return next((h for h, t in classic_windows() if t.strip() == f"Advanced details: {profile}"), None)
+
+
 def classic_read_session(profile):
-    for hwnd, title in classic_windows():
-        if title.strip() == f"Advanced details: {profile}":
-            return s_session(snapshot(hwnd))
-    return None
+    hwnd = classic_details_window(profile)
+    return s_session(snapshot(hwnd)) if hwnd else None
+
+
+def find_menu_item(menu, wanted, count, text, sub, item_id):
+    """Command id of the first item starting with `wanted`, searching submenus too.
+    Returns (id or None, every text seen)."""
+    seen = []
+    for k in range(count(menu)):
+        t = text(menu, k).replace("&", "").split("\t")[0].strip()
+        seen.append(t)
+        if t.lower().startswith(wanted.lower()):
+            return item_id(menu, k), seen
+        child = sub(menu, k)
+        if child:
+            found, more = find_menu_item(child, wanted, count, text, sub, item_id)
+            seen += more
+            if found:
+                return found, seen
+    return None, seen
+
+
+def classic_menu_command(main, wanted):
+    """Open the File menu with window messages (no mouse), look up an item, close the menu."""
+    u32 = ctypes.windll.user32
+    H, U = wintypes.HANDLE, wintypes.UINT
+    u32.PostMessageW.argtypes = [wintypes.HWND, U, wintypes.WPARAM, wintypes.LPARAM]
+    u32.SendMessageTimeoutW.argtypes = [wintypes.HWND, U, wintypes.WPARAM, wintypes.LPARAM, U, U,
+                                        ctypes.POINTER(ctypes.c_size_t)]
+    u32.FindWindowExW.argtypes, u32.FindWindowExW.restype = \
+        [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], wintypes.HWND
+    u32.GetMenuItemCount.argtypes = [H]
+    u32.GetMenuStringW.argtypes = [H, U, wintypes.LPWSTR, ctypes.c_int, U]
+    u32.GetSubMenu.argtypes, u32.GetSubMenu.restype = [H, ctypes.c_int], H
+    u32.GetMenuItemID.argtypes, u32.GetMenuItemID.restype = [H, ctypes.c_int], U
+
+    def popup():
+        h = None
+        while True:
+            h = u32.FindWindowExW(None, h, "#32768", None)
+            if not h or (u32.IsWindowVisible(h) and _exe_of_hwnd(h) == "pulse.exe"):
+                return h
+
+    def text(menu, k):
+        buf = ctypes.create_unicode_buffer(200)
+        u32.GetMenuStringW(menu, k, buf, 200, 0x400)             # MF_BYPOSITION
+        return buf.value
+
+    button = s_find(snapshot(main), "Button", "File")
+    handle = button.wrap().handle if button else None
+    if not handle:
+        log("classic menu: no File button")
+        return None
+    l, t, r, b = button.rect
+    at = ((b - t) // 2) << 16 | ((r - l) // 2)
+    u32.PostMessageW(handle, 0x201, 1, at)                       # WM_LBUTTONDOWN / UP
+    u32.PostMessageW(handle, 0x202, 0, at)
+    until, h = time.time() + 1.5, None
+    while not h and time.time() < until:
+        time.sleep(0.05)
+        h = popup()
+    if not h:
+        log("classic menu: the File menu didn't open")
+        return None
+    try:
+        menu = ctypes.c_size_t()
+        u32.SendMessageTimeoutW(h, 0x1E1, 0, 0, 2, 1000, ctypes.byref(menu))     # MN_GETHMENU
+        if not menu.value:
+            log("classic menu: not a standard Windows menu")
+            return None
+        found, seen = find_menu_item(menu.value, wanted, u32.GetMenuItemCount, text, u32.GetSubMenu,
+                                     u32.GetMenuItemID)
+        if not found:
+            log(f"classic menu: no '{wanted}' in {seen}")
+        return found
+    finally:
+        u32.PostMessageW(main, 0x1F, 0, 0)                       # WM_CANCELMODE closes the menu
+        for _ in range(20):
+            if not popup():
+                break
+            time.sleep(0.05)
+        else:
+            u32.PostMessageW(popup() or main, 0x100, 0x1B, 0)    # Esc
+
+
+def classic_open_and_read(profile):
+    """Open the Advanced details window from the File menu, read it, close it."""
+    main = next((h for h, t in classic_windows() if t == MAIN_TITLE), None)
+    if not main:
+        log("session time: Ivanti's window isn't open")
+        return None
+    cmd = classic_menu_command(main, "Advanced Connection Details")
+    if not cmd:
+        return None
+    ctypes.windll.user32.PostMessageW(main, 0x111, cmd, 0)       # WM_COMMAND
+    until, found, opened = time.time() + 4, None, None
+    while not found and time.time() < until:
+        time.sleep(0.2)
+        opened = next((h for h, t in classic_windows() if t.startswith("Advanced details")), None)
+        found = classic_read_session(profile)
+    if opened:                                                   # also if it's another connection's
+        press(s_find(snapshot(opened), "Button", "Close"))
+    log("session time: read from the Classic window" if found else
+        "session time: " + ("the window showed no usable values" if opened else "the window didn't open"))
+    return found
 
 
 def disconnect_ivanti(profile, names, timeout=20) -> bool:
@@ -2726,11 +2913,12 @@ def disconnect_ivanti(profile, names, timeout=20) -> bool:
         main = next((h for h, t in classic_windows() if t == MAIN_TITLE), None) if not hwnd else None
         if not hwnd and not main:
             start_pulse(_Quiet(), show=True)
-        pressed = False
+        pressed, pressed_at = False, 0.0
         while time.time() < until:
             if not tunnel_adapter():
                 return True
-            if not pressed:
+            if not pressed or time.time() - pressed_at > 6:      # ignored? once more
+                pressed_at = time.time()
                 hwnd = find_newux_hwnd()
                 if hwnd:
                     snap = nx_panel_of(hwnd, profile, names, until)
@@ -2757,13 +2945,23 @@ class SessionTimer:
         saved = load_settings().get("profile")
         self.profile = saved if saved in self.names else self.names[0] if len(self.names) == 1 else None
         self.start = self.limit = None
+        self.approx = False                              # start remembered, not confirmed by Ivanti
         self.warned, self.reads, self.next_read = False, 0, 0.0
 
     def connected(self, start=None):
         """A session is up. `start`: when it began, if we logged in ourselves."""
-        self.start, self.warned, self.reads, self.next_read = start, False, 0, 0.0
+        self.start, self.warned, self.reads, self.next_read, self.approx = start, False, 0, 0.0, False
         self.limit = (load_settings().get("session_limits") or {}).get(self.profile)
+        if start:
+            self._remember()
         self.read()
+        if self.start is None and self.limit:            # the login we remember, if it can still be running
+            last = load_settings().get("last_login") or {}
+            if last.get("profile") == self.profile and 0 <= time.time() - last.get("at", 0) < self.limit:
+                self.start, self.approx = last["at"], True
+
+    def _remember(self):
+        save_settings(last_login={"profile": self.profile, "at": self.start})
 
     def read(self):
         """Ask Ivanti. What it says always wins over what we remembered."""
@@ -2772,7 +2970,7 @@ class SessionTimer:
             DASH.act = {"verb": "Reading", "detail": "reading the session time", "t0": time.perf_counter(),
                         "row": "Watch"}
         try:
-            self._learned(read_session(self.profile, self.names))
+            self._learned(read_session(self.profile, self.names, known=bool(self.limit)))
         finally:
             if DASH:
                 DASH.act = None
@@ -2781,7 +2979,8 @@ class SessionTimer:
         if not found:
             return
         left, used = found
-        self.start, limit = time.time() - used, left + used
+        self.start, self.approx, limit = time.time() - used, False, left + used
+        self._remember()
         if self.limit is None or abs(limit - self.limit) > 5:
             log(f"session limit: {fmt_dur(limit)}")
             save_settings(session_limits={**(load_settings().get("session_limits") or {}), self.profile: limit})
@@ -2791,9 +2990,9 @@ class SessionTimer:
         """While connected, every check: fill in what's missing."""
         left = self.left()
         if left is not None and left < -120:             # outlived it: extended, or a new session
-            self.start, self.reads = None, 0
+            self.start, self.reads, self.next_read = None, 0, 0.0
         if self.ends() is None and self.profile:
-            if self.reads < 4 and time.time() >= self.next_read and not screen_unavailable():
+            if self.reads < 2 and time.time() >= self.next_read and not screen_unavailable():
                 self.read()
             elif os.name == "nt":
                 with contextlib.suppress(Exception):     # Classic: you opened its details window
@@ -2806,7 +3005,9 @@ class SessionTimer:
         return self.ends() - time.time() if self.ends() else None
 
     def text(self):
-        return f" · session ends {time.strftime('%H:%M', time.localtime(self.ends()))}" if self.ends() else ""
+        if not self.ends():
+            return ""
+        return f" · session ends {'~' if self.approx else ''}{time.strftime('%H:%M', time.localtime(self.ends()))}"
 
 
 def connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
