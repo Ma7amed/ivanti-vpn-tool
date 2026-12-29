@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.4] - 2026-12-29
+- Status screen: finished lines and the newest recent event use the terminal's own text colour again (soft off-white in Windows Terminal) instead of pure white - easier on the eyes, and right for light themes too
+
 ## [20261229.3] - 2026-12-29
 - New status screen: a **VPN TOOL** logo with version, mode and link beside it; a **status** tree (Routes, Internet, VPN, Watch) that is there from the first moment - the line being worked on shows live in yellow with its timer, finished lines show how long they took; a quiet **recent** tree (grey, red dot = failure, newest in white); keys in the footer
 - Fixed: the screen showed a step only after it finished - it now shows it while it runs

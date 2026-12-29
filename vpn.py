@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.3"
+TOOL_VERSION = "20261229.4"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -366,7 +366,7 @@ class Dash:
             c, text, sec = self.rows[label]
             live = label == "Watch" and self.idle and not self.act
             mark = fg(c) + (spin if live else "●")
-            name, tcol = f"{label:<9}", (WHITE if c == GREEN else c)
+            name, tcol = f"{label:<9}", (None if c == GREEN else c)   # None = terminal's text colour
             secs = "" if sec is None else (f"{sec:.1f}s" if sec < 10 else f"{sec:.0f}s")
         else:
             mark, name, text, tcol, secs = fg(GREY) + "○", f"{label:<9}", self.PENDING.get(label, ""), GREY, ""
@@ -374,7 +374,7 @@ class Dash:
         avail = width - vlen(head) - (len(secs) + 2 if secs else 0)
         if len(text) > avail > 8:
             text = text[: avail - 1] + "…"                  # keep the time visible
-        left = head + f"{fg(tcol)}{text}{RESET}"
+        left = head + f"{fg(tcol) if tcol else ''}{text}{RESET}"
         room = width - vlen(left) - 1
         if secs and room > len(secs):
             return left + " " * (room - len(secs) + 1) + f"{fg(YELLOW if live_row == label else GREY)}{secs}{RESET}"
@@ -424,7 +424,7 @@ class Dash:
             plain = ANSI_RE.sub("", txt)
             parts = textwrap.wrap(plain, twidth) if len(plain) > twidth else [plain]
             dot = fg(RED) if c == RED else fg(GREY)
-            tc = fg(WHITE) if last else fg(GREY)
+            tc = "" if last else fg(GREY)                    # newest: terminal's own text colour
             for k, part in enumerate(parts or [""]):
                 br = "└" if last and k == len(parts) - 1 else "│"
                 ev.append(f"  {fg(GREY)}{br} {t}{RESET}  {dot}●{RESET} {tc}{part}{RESET}" if k == 0
