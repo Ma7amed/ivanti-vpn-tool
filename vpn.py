@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.7"
+TOOL_VERSION = "20261229.8"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -167,7 +167,7 @@ ACCENTS = {
     "rose":     (236, 128, 160),
 }
 STATUS_WIDTH = "fit"              # status screen: "fit" = longest line, "full" = whole window
-ACCENT_NAME = "random"            # or fix one: "claude", "lavender", "sky", "rose"
+ACCENT_NAME = "random"            # or fix one: "claude", "lavender", "sky", "rose" (t in watch mode changes it)
 ACCENT = ACCENTS.get(ACCENT_NAME) or random.choice(list(ACCENTS.values()))
 WHITE, GREEN, RED, YELLOW = (235, 235, 235), (78, 186, 101), (230, 92, 92), (230, 185, 75)
 GREY, DARK = (140, 140, 140), (90, 90, 90)
@@ -180,6 +180,7 @@ G = {
     "spin":   "·✢✶✻✽✻✶✢" if FANCY else "-\\|/",
 }
 SPIN = G["spin"]
+PULSE = "●●●•" if FANCY else "●"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\]8;;[^\x07\x1b]*\x07")   # colours + links
 LOCK = threading.RLock()
 
@@ -340,6 +341,7 @@ class Dash:
         self.act = None                    # {"verb", "detail", "t0", "row"} while a step runs
         self.idle = ""                     # set while watching
         self.bottom = None                 # footer override (questions, countdowns)
+        self.flash = None                  # (text, until) - a short confirmation in the footer
         self.paused = False
         self.tick = 0
         self._title = ""
@@ -367,7 +369,9 @@ class Dash:
         if self.act:
             return f"  {fg(GREY)}esc to cancel{RESET}"
         if self.idle:
-            return f"  {fg(GREY)}esc to stop · r to redraw{RESET}"
+            if self.flash and time.time() < self.flash[1]:
+                return f"  {self.flash[0]}"
+            return f"  {fg(GREY)}esc to stop · r to redraw · t to change colour{RESET}"
         return ""
 
     def _row_line(self, branch, label, width, measure=False):
@@ -381,7 +385,9 @@ class Dash:
         elif label in self.rows:
             c, text, sec = self.rows[label]
             live = label == "Watch" and self.idle and not self.act
-            mark = fg(c) + (spin if live else "●")
+            # Watch: a calm pulse. Not the star spinner: its glyphs are wider than a cell and
+            # would sit 2-3 px to the right of the dots above
+            mark = fg(c) + (PULSE[self.tick // 3 % len(PULSE)] if live else "●")
             name, tcol = f"{label:<9}", (None if c == GREEN else c)   # None = terminal's text colour
             secs = "" if sec is None or sec < 1 else (f"{sec:.1f}s" if sec < 10 else f"{sec:.0f}s")
         else:
@@ -1006,6 +1012,10 @@ def watch_loop(nif):
         key = msvcrt.getwch().lower() if (msvcrt and msvcrt.kbhit()) else ""
         if key == "r" and DASH:
             DASH.redraw()
+        if key == "t" and DASH:
+            name = next_accent()
+            DASH.flash = (f"{fg(ACCENT)}●{RESET} {fg(GREY)}colour: "
+                          f"{'random at every start' if name == 'random' else name} · saved{RESET}", time.time() + 3)
         if key == "c" and STATS.get("suspended"):
             STATS["suspended"] = False
             event("reconnecting (you pressed c)", GREEN)
@@ -1736,6 +1746,31 @@ def save_settings(**kw):
         os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+
+
+def apply_saved_accent():
+    """Use the colour picked with t, unless ACCENT_NAME fixes one."""
+    global ACCENT
+    if ACCENT_NAME not in ACCENTS:
+        ACCENT = ACCENTS.get(load_settings().get("accent"), ACCENT)
+
+
+def next_accent() -> str:
+    """Switch to the next colour (after the last one: random at every start) and remember it."""
+    global ACCENT
+    names, saved = list(ACCENTS), load_settings().get("accent")
+    if saved == names[-1]:
+        name = "random"                          # any colour but this one and the one that comes next
+        ACCENT = random.choice([ACCENTS[n] for n in names[1:-1]])
+    elif saved == "random":
+        name = names[0]
+        ACCENT = ACCENTS[name] if ACCENT != ACCENTS[name] else ACCENTS[(name := names[1])]
+    else:                                        # nothing saved yet: the one after what you see
+        shown = next((n for n in names if ACCENTS[n] == ACCENT), names[-1])
+        name = names[(names.index(shown) + 1) % len(names)]
+        ACCENT = ACCENTS[name]
+    save_settings(accent=name)
+    return name
 
 
 def pick_profile(s: Step, force=False):
@@ -3911,6 +3946,7 @@ def main():
     with contextlib.suppress(Exception):
         note_installed_version()
     maybe_move_to_terminal(mode)
+    apply_saved_accent()
     clear_screen()
     welcome(MODES[mode])
     if mode == "connect":

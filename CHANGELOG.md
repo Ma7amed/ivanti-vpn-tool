@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.8] - 2026-12-29
+- Watch mode: **t** changes the colour (remembered; the last choice is random at every start)
+- The Watch symbol lines up with the dots above it
+
 ## [20261229.7] - 2026-12-29
 - New `vpn report`: one zip with the versions, routes, log and open Ivanti windows for bug reports - connection names, servers, addresses, user/PC names and codes are replaced first
 - New `vpn rollback`: go back to the version before the last update; the version you left isn't suggested again

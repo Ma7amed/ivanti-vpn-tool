@@ -142,7 +142,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-  VPN TOOL   v20261229.7
+  VPN TOOL   v20261229.8
              connect + split-tunnel
              github.com/Ma7amed/ivanti-vpn-tool
   ───────────────────────────────────────────────────────────
@@ -151,16 +151,16 @@ All commands work from `Win + R`, `cmd` and PowerShell.
   ├ ● Routes    51 routes via Wi-Fi · 192.168.1.1 · already in place
   ├ ● Internet  Reachable via Wi-Fi · 47 ms
   ├ ● VPN       Connected · Juniper Networks Virtual Adapter   12s
-  └ ✻ Watch     connected · up 2h 13m · 1 reconnect
+  └ ● Watch     connected · up 2h 13m · 1 reconnect
 
   recent
   │ 12:17:38  ● VPN dropped - reconnecting
   └ 12:19:19  ● Back online after 1m 41s
 
-  esc to stop · r to redraw
+  esc to stop · r to redraw · t to change colour
 ```
 
-`Esc` stops · `R` redraws · the window title shows the state too.
+`Esc` stops · `R` redraws · `T` changes the colour · the window title shows the state too.
 
 ## How it works
 

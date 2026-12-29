@@ -252,6 +252,20 @@ class PageTest(unittest.TestCase):
         self.assertEqual((sorted(row), status), (["connect"], "disconnected"))
 
 
+class ColourTest(unittest.TestCase):
+    def test_every_press_changes_the_colour_and_reaches_all(self):
+        saved = {}
+        with mock.patch.multiple(vpn, load_settings=lambda: saved, save_settings=saved.update,
+                                 ACCENT=vpn.ACCENTS["sky"]):
+            names = []
+            for _ in range(12):
+                before = vpn.ACCENT
+                names.append(vpn.next_accent())
+                self.assertNotEqual(vpn.ACCENT, before)
+                self.assertEqual(saved["accent"], names[-1])
+        self.assertEqual(set(names), set(vpn.ACCENTS) | {"random"})
+
+
 class RouteTest(unittest.TestCase):
     def test_private_ranges_stay_on_the_vpn(self):
         routes = list(vpn.wanted_routes())
