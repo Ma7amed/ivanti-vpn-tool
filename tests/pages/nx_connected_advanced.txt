@@ -1,0 +1,68 @@
+Window     'Ivanti Secure Access Client'              id=TitleBar class=ApplicationFrameTitleBarWindow  @803,115,1603,147
+MenuBar    'System'                                   id=SystemMenuBar class=  @0,0,0,0
+MenuItem   'System'                                   id= class=  @0,0,0,0
+Button     'Minimize Ivanti Secure Access Client'     id=Minimize class=  @1465,115,1511,147
+Button     'Maximize Ivanti Secure Access Client'     id=Maximize class=  @1511,115,1557,147
+Button     'Close Ivanti Secure Access Client'        id=Close class=  @1557,115,1603,147
+Window     'Ivanti Secure Access Client'              id= class=Windows.UI.Core.CoreWindow  @803,147,1603,647
+Button     'Menu'                                     id= class=DynamicAutomationPeer  @807,153,839,185
+Pane       ''                                         id= class=ScrollViewer  @803,191,1203,627
+Text       '1Active Connection'                       id= class=DynamicAutomationPeer  @923,207,1083,267
+Text       '1'                                        id= class=TextBlock  @923,219,983,255
+Text       'Active Connection'                        id= class=TextBlock  @999,226,1067,248
+Button     'Hide Inactive Connections'                id= class=DynamicAutomationPeer  @827,291,875,315
+Text       'Hide Inactive Connections'                id= class=TextBlock  @883,296,1056,310
+Button     'Add Connection'                           id= class=DynamicAutomationPeer  @1147,287,1179,319
+Group      'Connection Name Office'                       id= class=DynamicAutomationPeer  @823,339,1183,375
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer  @1133,341,1165,373
+Button     'Connection Status'                        id= class=DynamicAutomationPeer  @1087,345,1111,369
+Text       'Office'                                       id= class=TextBlock  @829,348,845,366
+Button     'Collapse Right Panel'                     id= class=DynamicAutomationPeer  @1538,164,1570,196
+Text       'Connection Details'                       id= class=TextBlock  @1223,163,1390,181
+Pane       ''                                         id= class=ScrollViewer  @1203,207,1603,583
+Button     'Connection Information'                   id= class=DynamicAutomationPeer  @1223,218,1583,250
+Text       'Connection Information'                   id= class=TextBlock  @1223,227,1403,241
+Button     'Advanced Details'                         id= class=DynamicAutomationPeer  @1223,272,1583,304
+Text       'Advanced Details'                         id= class=TextBlock  @1223,281,1403,295
+CheckBox   'Automatically refresh'                    id= class=DynamicAutomationPeer  @1223,320,1387,337
+Text       'Automatically refresh'                    id= class=TextBlock  @1247,320,1387,337
+Button     'Refresh'                                  id= class=DynamicAutomationPeer  @1489,312,1579,344
+Text       'Refresh'                                  id= class=TextBlock  @1508,321,1560,335
+Text       'Last login time'                          id= class=DynamicAutomationPeer  @1223,362,1583,390
+Text       'Last login time'                          id= class=TextBlock  @1223,362,1403,390
+Text       '12/29/2026 8:51:00 PM Egypt Standard Time' id= class=TextBlock  @1403,362,1583,390
+Text       'Last login device'                        id= class=DynamicAutomationPeer  @1223,390,1583,418
+Text       'Last login device'                        id= class=TextBlock  @1223,390,1403,418
+Text       'PC-01'                             id= class=TextBlock  @1403,390,1583,418
+Text       'Last login Agent type'                    id= class=DynamicAutomationPeer  @1223,418,1583,446
+Text       'Last login Agent type'                    id= class=TextBlock  @1223,418,1403,446
+Text       'Windows 11 Pulse Secure'                  id= class=TextBlock  @1403,418,1583,446
+Text       'Session duration'                         id= class=DynamicAutomationPeer  @1223,446,1583,474
+Text       'Session duration'                         id= class=TextBlock  @1223,446,1403,474
+Text       '00d 00h 03m 20s'                          id= class=TextBlock  @1403,446,1583,474
+Text       'Session time remaining'                   id= class=DynamicAutomationPeer  @1223,474,1583,502
+Text       'Session time remaining'                   id= class=TextBlock  @1223,474,1403,502
+Text       '00d 07h 56m 40s'                          id= class=TextBlock  @1403,474,1583,502
+Text       'Tunnel type'                              id= class=DynamicAutomationPeer  @1223,502,1583,530
+Text       'Tunnel type'                              id= class=TextBlock  @1223,502,1403,530
+Text       'VPN'                                      id= class=TextBlock  @1403,502,1583,530
+Text       'VPN type'                                 id= class=DynamicAutomationPeer  @1223,530,1583,558
+Text       'VPN type'                                 id= class=TextBlock  @1223,530,1403,558
+Text       'ESP'                                      id= class=TextBlock  @1403,530,1583,558
+Text       'Assigned IPv4'                            id= class=DynamicAutomationPeer  @1223,558,1583,583
+Text       'Assigned IPv4'                            id= class=TextBlock  @1223,558,1403,583
+Text       '10.0.0.10'                             id= class=TextBlock  @1403,558,1583,583
+Text       'Bytes received'                           id= class=DynamicAutomationPeer  @0,0,0,0
+Text       'Bytes received'                           id= class=TextBlock  @0,0,0,0
+Text       '31 MB'                                    id= class=TextBlock  @0,0,0,0
+Text       'Bytes sent'                               id= class=DynamicAutomationPeer  @0,0,0,0
+Text       'Bytes sent'                               id= class=TextBlock  @0,0,0,0
+Text       '615 KB'                                   id= class=TextBlock  @0,0,0,0
+ScrollBar  'Vertical'                                 id=VerticalScrollBar class=ScrollBar  @0,0,0,0
+Button     'Disconnect'                               id= class=DynamicAutomationPeer  @1471,599,1587,631
+Text       'Disconnect'                               id= class=TextBlock  @1491,608,1567,622
+Button     'Suspend'                                  id= class=DynamicAutomationPeer  @1366,599,1463,631
+Text       'Suspend'                                  id= class=TextBlock  @1385,608,1444,622
+Button     'Extend Session'                           id= class=DynamicAutomationPeer  [disabled]  @1218,599,1358,631
+Text       'Extend Session'                           id= class=TextBlock  @1237,608,1339,622
+Pane       ''                                         id= class=ApplicationFrameInputSinkWindow  @803,147,1603,647

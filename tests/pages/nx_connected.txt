@@ -1,51 +1,48 @@
-Window     'Ivanti Secure Access Client'              id=TitleBar class=ApplicationFrameTitleBarWindow
-MenuBar    'System'                                   id=SystemMenuBar class=
-MenuItem   'System'                                   id= class=
-Button     'Minimize Ivanti Secure Access Client'     id=Minimize class=
-Button     'Maximize Ivanti Secure Access Client'     id=Maximize class=
-Button     'Close Ivanti Secure Access Client'        id=Close class=
-Window     'Ivanti Secure Access Client'              id= class=Windows.UI.Core.CoreWindow
-Button     'Menu'                                     id= class=DynamicAutomationPeer
-Pane       ''                                         id= class=ScrollViewer
-Text       '1Active Connection'                       id= class=DynamicAutomationPeer
-Text       '1'                                        id= class=TextBlock
-Text       'Active Connection'                        id= class=TextBlock
-Button     'Hide Inactive Connections'                id= class=DynamicAutomationPeer
-Text       'Hide Inactive Connections'                id= class=TextBlock
-Button     'Add Connection'                           id= class=DynamicAutomationPeer
-Group      'Connection Name Office'                       id= class=DynamicAutomationPeer
-Button     'Connection Menu'                          id= class=DynamicAutomationPeer
-Button     'Connection Status'                        id= class=DynamicAutomationPeer
-Text       'Office'                                       id= class=TextBlock
-Group      'Connection Name Test'                     id= class=DynamicAutomationPeer
-Button     'Connection Menu'                          id= class=DynamicAutomationPeer
-Text       'Test'                                     id= class=TextBlock
-Button     'Collapse Right Panel'                     id= class=DynamicAutomationPeer
-Text       'Connection Details'                       id= class=TextBlock
-Pane       ''                                         id= class=ScrollViewer
-Button     'Connection Information'                   id= class=DynamicAutomationPeer
-Text       'Connection Information'                   id= class=TextBlock
-Text       'Name'                                     id= class=DynamicAutomationPeer
-Text       'Name'                                     id= class=TextBlock
-Text       'Office'                                       id= class=TextBlock
-Text       'Status, Connected'                        id= class=DynamicAutomationPeer
-Text       'Status'                                   id= class=TextBlock
-Text       'Connected'                                id= class=TextBlock
-Text       'Connection source'                        id= class=DynamicAutomationPeer
-Text       'Connection source'                        id= class=TextBlock
-Text       'Manual'                                   id= class=TextBlock
-Text       'Server URL'                               id= class=TextBlock
-Text       'vpn.example.com/support'                id= class=TextBlock
-Text       'Connection Status'                        id= class=TextBlock
-Text       'Compliance'                               id= class=DynamicAutomationPeer
-Text       'Compliance'                               id= class=TextBlock
-Text       'Meets security policies'                  id= class=TextBlock
-Button     'Advanced Details'                         id= class=DynamicAutomationPeer
-Text       'Advanced Details'                         id= class=TextBlock
-Button     'Disconnect'                               id= class=DynamicAutomationPeer
-Text       'Disconnect'                               id= class=TextBlock
-Button     'Suspend'                                  id= class=DynamicAutomationPeer
-Text       'Suspend'                                  id= class=TextBlock
-Button     'Extend Session'                           id= class=DynamicAutomationPeer
-Text       'Extend Session'                           id= class=TextBlock
-Pane       ''                                         id= class=ApplicationFrameInputSinkWindow
+Window     'Ivanti Secure Access Client'              id=TitleBar class=ApplicationFrameTitleBarWindow  @803,115,1603,147
+MenuBar    'System'                                   id=SystemMenuBar class=  @0,0,0,0
+MenuItem   'System'                                   id= class=  @0,0,0,0
+Button     'Minimize Ivanti Secure Access Client'     id=Minimize class=  @1465,115,1511,147
+Button     'Maximize Ivanti Secure Access Client'     id=Maximize class=  @1511,115,1557,147
+Button     'Close Ivanti Secure Access Client'        id=Close class=  @1557,115,1603,147
+Window     'Ivanti Secure Access Client'              id= class=Windows.UI.Core.CoreWindow  @803,147,1603,647
+Button     'Menu'                                     id= class=DynamicAutomationPeer  @807,153,839,185
+Pane       ''                                         id= class=ScrollViewer  @803,191,1203,627
+Text       '1Active Connection'                       id= class=DynamicAutomationPeer  @923,207,1083,267
+Text       '1'                                        id= class=TextBlock  @923,219,983,255
+Text       'Active Connection'                        id= class=TextBlock  @999,226,1067,248
+Button     'Hide Inactive Connections'                id= class=DynamicAutomationPeer  @827,291,875,315
+Text       'Hide Inactive Connections'                id= class=TextBlock  @883,296,1056,310
+Button     'Add Connection'                           id= class=DynamicAutomationPeer  @1147,287,1179,319
+Group      'Connection Name Office'                       id= class=DynamicAutomationPeer  @823,339,1183,375
+Button     'Connection Menu'                          id= class=DynamicAutomationPeer  @1133,341,1165,373
+Button     'Connection Status'                        id= class=DynamicAutomationPeer  @1087,345,1111,369
+Text       'Office'                                       id= class=TextBlock  @829,348,845,366
+Button     'Collapse Right Panel'                     id= class=DynamicAutomationPeer  @1538,164,1570,196
+Text       'Connection Details'                       id= class=TextBlock  @1223,163,1390,181
+Pane       ''                                         id= class=ScrollViewer  @1203,207,1603,583
+Button     'Connection Information'                   id= class=DynamicAutomationPeer  @1223,218,1583,250
+Text       'Connection Information'                   id= class=TextBlock  @1223,227,1403,241
+Text       'Name'                                     id= class=DynamicAutomationPeer  @1223,260,1583,288
+Text       'Name'                                     id= class=TextBlock  @1223,260,1403,288
+Text       'Office'                                       id= class=TextBlock  @1403,260,1583,288
+Text       'Status, Connected'                        id= class=DynamicAutomationPeer  @1223,288,1488,316
+Text       'Status'                                   id= class=TextBlock  @1223,288,1403,316
+Text       'Connected'                                id= class=TextBlock  @1412,292,1479,311
+Text       'Connection source'                        id= class=DynamicAutomationPeer  @1223,323,1583,351
+Text       'Connection source'                        id= class=TextBlock  @1223,323,1403,351
+Text       'Manual'                                   id= class=TextBlock  @1403,323,1583,351
+Text       'Server URL'                               id= class=TextBlock  @1223,374,1583,388
+Text       'vpn.example.com/support'                id= class=TextBlock  @1223,396,1583,424
+Text       'Connection Status'                        id= class=TextBlock  @1223,462,1583,476
+Text       'Compliance'                               id= class=DynamicAutomationPeer  @1223,486,1583,514
+Text       'Compliance'                               id= class=TextBlock  @1223,486,1403,514
+Text       'Meets security policies'                  id= class=TextBlock  @1403,486,1583,514
+Button     'Advanced Details'                         id= class=DynamicAutomationPeer  @1223,526,1583,558
+Text       'Advanced Details'                         id= class=TextBlock  @1223,535,1403,549
+Button     'Disconnect'                               id= class=DynamicAutomationPeer  @1471,599,1587,631
+Text       'Disconnect'                               id= class=TextBlock  @1491,608,1567,622
+Button     'Suspend'                                  id= class=DynamicAutomationPeer  @1366,599,1463,631
+Text       'Suspend'                                  id= class=TextBlock  @1385,608,1444,622
+Button     'Extend Session'                           id= class=DynamicAutomationPeer  [disabled]  @1218,599,1358,631
+Text       'Extend Session'                           id= class=TextBlock  @1237,608,1339,622
+Pane       ''                                         id= class=ApplicationFrameInputSinkWindow  @803,147,1603,647

@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.8"
+TOOL_VERSION = "20261229.10"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -97,6 +97,7 @@ MAX_TOKEN_TRIES = 2
 MISSING_BOX_GRACE = 6       # token window with no token box for this long -> restart Ivanti
 NO_WINDOW_GRACE = 30        # no Ivanti window at all for this long -> restart Ivanti
 MAX_RESTARTS = 2            # give up after restarting Ivanti this many times
+SESSION_WARN_MINUTES = 10     # watch mode: say so this long before the server ends the session
 NX_ERROR_RETRIES = 3          # New-UX error page (e.g. "User input timeout (1382)"): press Retry this often
 STALL_SECONDS = 90          # Ivanti "Connecting" with no progress this long -> restart it
 PULSE_SERVICE = "PulseSecureService"   # background service the Ivanti UI talks to
@@ -180,7 +181,13 @@ G = {
     "spin":   "·✢✶✻✽✻✶✢" if FANCY else "-\\|/",
 }
 SPIN = G["spin"]
-PULSE = "●●●•" if FANCY else "●"
+# breathing dots, one cell wide in every font (the star glyphs are wider and sit off-centre)
+PULSE = "●●●•" if FANCY else "●"          # resting: watching
+BEAT = "●•" if FANCY else SPIN            # working: a step is running
+
+
+def beat(tick) -> str:
+    return BEAT[tick // (3 if FANCY else 1) % len(BEAT)]
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\]8;;[^\x07\x1b]*\x07")   # colours + links
 LOCK = threading.RLock()
 
@@ -371,12 +378,12 @@ class Dash:
         if self.idle:
             if self.flash and time.time() < self.flash[1]:
                 return f"  {self.flash[0]}"
-            return f"  {fg(GREY)}esc to stop · r to redraw · t to change colour{RESET}"
+            return f"  {fg(GREY)}esc to stop · r to redraw · t to change colour · c for a new session{RESET}"
         return ""
 
     def _row_line(self, branch, label, width, measure=False):
         """One status row: '├ ● Routes    text ................ 0.4s'"""
-        spin = SPIN[self.tick % len(SPIN)]
+        spin = beat(self.tick)
         live_row = (self.act.get("row") or "Start") if self.act else None
         if live_row == label:
             el = time.perf_counter() - self.act["t0"]
@@ -385,8 +392,6 @@ class Dash:
         elif label in self.rows:
             c, text, sec = self.rows[label]
             live = label == "Watch" and self.idle and not self.act
-            # Watch: a calm pulse. Not the star spinner: its glyphs are wider than a cell and
-            # would sit 2-3 px to the right of the dots above
             mark = fg(c) + (PULSE[self.tick // 3 % len(PULSE)] if live else "●")
             name, tcol = f"{label:<9}", (None if c == GREEN else c)   # None = terminal's text colour
             secs = "" if sec is None or sec < 1 else (f"{sec:.1f}s" if sec < 10 else f"{sec:.0f}s")
@@ -725,7 +730,7 @@ class Step:
                         cols() - 1)
 
     def _status_line(self):
-        g = SPIN[self.tick % len(SPIN)]
+        g = beat(self.tick)
         el = int(time.perf_counter() - self.t0)
         info = f"{self.detail} · {el}s" if self.detail else f"{el}s"
         return cut_ansi(f"  {fg(GREY)}│{RESET}   {fg(ACCENT)}{g} {self.verb}…{RESET} "
@@ -981,18 +986,23 @@ def watch_loop(nif):
     locked_wait = False
     down_since = time.time()
     state = "connected"
+    warn = SESSION_WARN_MINUTES * 60
+    renew_until, renewing = 0.0, False       # c pressed once: until when the second press counts
 
     def status():
-        taskbar("ok" if state == "connected" else "busy" if state == "reconnecting" else "wait")
-        g = SPIN[tick % len(SPIN)]
-        info = (f"{state} · up {fmt_dur(time.time() - up_since)}" if state == "connected"
+        ending = state == "connected" and ses.left() is not None and ses.left() < warn
+        taskbar("wait" if ending else "ok" if state == "connected" else "busy" if state == "reconnecting" else "wait")
+        g = beat(tick)
+        info = (f"{state} · up {fmt_dur(time.time() - up_since)}{ses.text()}" if state == "connected"
                 else f"{state} · for {fmt_dur(time.time() - down_since)}")
         if reconnects:
             info += f" · {reconnects} reconnect{'s' if reconnects > 1 else ''}"
         if fails:
             info = f"{state} · retry {fails}/{WATCH_MAX_FAILS} in {fmt_dur(max(0, next_check - time.time()))}"
+        if state == "reconnecting":           # this line stands still during the attempt (the VPN line
+            info = state + (f" · try {fails + 1}/{WATCH_MAX_FAILS}" if fails else "")   # has the timer)
         if DASH:
-            DASH.set_row("Watch", GREEN if state == "connected" else YELLOW, info)
+            DASH.set_row("Watch", GREEN if state == "connected" and not ending else YELLOW, info)
             DASH.idle = "watching"
             return
         line = f"{fg(ACCENT)}{g} Watching…{RESET} {fg(GREY)}({info} · esc to stop){RESET}"
@@ -1005,6 +1015,10 @@ def watch_loop(nif):
         out("\r" + CLR, end="")
         say(f"{time.strftime('%H:%M:%S')}  {text}", WHITE, color)
         out()
+
+    ses = SessionTimer()
+    if tunnel_adapter():
+        ses.connected(STATS.get("session_start"))
 
     while True:
         tick += 1
@@ -1020,6 +1034,28 @@ def watch_loop(nif):
             STATS["suspended"] = False
             event("reconnecting (you pressed c)", GREEN)
             next_check = time.time()
+        elif key == "c" and state == "connected":
+            if time.time() < renew_until:                 # second press: do it
+                renew_until = 0.0
+                event("getting a new session (you pressed c)", GREEN)
+                if DASH:
+                    DASH.flash = None
+                    DASH.act = {"verb": "Disconnecting", "detail": "disconnecting", "row": "VPN",
+                                "t0": time.perf_counter()}
+                renewing = disconnect_ivanti(ses.profile, ses.names)
+                if DASH:
+                    DASH.act = None
+                if renewing:
+                    next_check = time.time()
+                else:
+                    event("couldn't disconnect in Ivanti - the current session stays as it is", RED)
+            else:
+                renew_until = time.time() + 5
+                q = "this disconnects the VPN for a moment · press c again to do it"
+                if DASH:
+                    DASH.flash = (f"{fg(YELLOW)}●{RESET} {q}", renew_until)
+                else:
+                    event(q)
         if key in ("\x1b", "\x03"):
             if not DASH:
                 out("\r" + CLR, end="")
@@ -1094,8 +1130,13 @@ def watch_loop(nif):
                 else:
                     if not fails:
                         down_since = time.time()
-                    event("VPN dropped - reconnecting" if not fails
-                          else f"reconnect attempt {fails + 1}/{WATCH_MAX_FAILS}")
+                    ended = ses.left() is not None and ses.left() < 90
+                    if fails:
+                        event(f"reconnect attempt {fails + 1}/{WATCH_MAX_FAILS}")
+                    elif not renewing:
+                        event(f"session limit reached ({fmt_dur(ses.limit)}) - reconnecting" if ended
+                              else "VPN dropped - reconnecting")
+                    renewing = False
                 state = "reconnecting"
                 status()                                   # show it now, not after the attempt
                 if DASH:
@@ -1124,6 +1165,7 @@ def watch_loop(nif):
                     fails = 0
                     event(f"Back online after {fmt_dur(time.time() - down_since)}", GREEN)
                     up_since, state = time.time(), "connected"
+                    ses.connected(STATS.get("session_start"))
                     continue
 
                 # ---- you suspended it in Ivanti: not a failure, just wait
@@ -1182,6 +1224,11 @@ def watch_loop(nif):
                 if STATS.get("suspended"):
                     STATS["suspended"] = False
                     event("Resumed", GREEN)
+                ses.connected()                           # same session or a new one? ask Ivanti
+            ses.tick()
+            if ses.left() is not None and 0 < ses.left() < warn and not ses.warned:
+                ses.warned = True
+                event(f"the server ends this session in {fmt_dur(ses.left())} - press c for a new one now")
 
             # ---- VPN up: are our routes still right? (Wi-Fi change, Ivanti reset them...)
             ifs = internet_interfaces()
@@ -1705,7 +1752,8 @@ def fresh_code(secret, last, step):
     while True:
         left = totp.interval - (time.time() % totp.interval)
         code = totp.now()
-        if left >= TOTP_MIN_LEFT and code != last:
+        if left >= TOTP_MIN_LEFT and code not in (last, STATS.get("last_code")):
+            STATS["last_code"] = code            # also across connects: a repeated code is rejected
             return code
         step.update(f"waiting {int(left) + 1}s for a fresh code")
         time.sleep(min(left + 0.3, 1.0))
@@ -2258,6 +2306,15 @@ def nx_details(snap):
     return after("Name"), status
 
 
+def nx_show_name(snap) -> bool:
+    """With 'Advanced Details' open the panel hides the connection's name: open
+    'Connection Information' again. True if that was pressed."""
+    texts = [c.name for c in snap if c.ctype == "Text"]
+    if "Connection Details" not in texts or "Name" in texts:
+        return False
+    return press(s_find(snap, "Button", "Connection Information"))
+
+
 def nx_open_details(hwnd, profile, names, step) -> bool:
     """Open `profile`'s details panel: its ⋮ menu → Connection Details."""
     snap = snapshot(hwnd)
@@ -2322,7 +2379,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
     pressed_connect, busy_noted, box_missing_since = False, False, None
     last_open = 0.0
     restarts = error_retries = sess_tries = 0
-    creds_noted = False
+    creds_noted = unfolded = False
     t_start = last_progress = last_window_seen = time.time()
     end = time.time() + CONNECT_TIMEOUT
     last_page, errors_logged, connect_presses, pressed_at = None, set(), 0, 0.0
@@ -2520,6 +2577,10 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
 
             # ---- details panel / list
             name, status = nx_details(snap)
+            if name is None and not unfolded and nx_show_name(snap):
+                unfolded = True                          # Advanced Details was open
+                time.sleep(0.4)
+                continue
             if (name or "") != (profile or "").strip() and (profile or name is None):
                 if time.time() - last_open > 2:          # don't hammer the menu
                     last_open = time.time()
@@ -2558,6 +2619,194 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
             continue
         time.sleep(UI_POLL)
     raise StepFailed(f"not connected after {CONNECT_TIMEOUT}s")
+
+
+# ---------------------------------------------------------------- session ---
+def parse_span(text):
+    """'00d 07h 56m 40s', '7h 58m 21s', '1m 39s' -> seconds (None if it's something else)."""
+    m = re.fullmatch(r"(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?", text.strip())
+    if not m or not any(m.groups()):
+        return None
+    d, h, mi, sec = (int(x or 0) for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + sec
+
+
+def s_session(snap):
+    """(seconds left, seconds used) from Ivanti's advanced details, or None."""
+    texts = [c.name.strip().rstrip(":") for c in snap if c.ctype == "Text"]
+
+    def after(label):
+        for k, t in enumerate(texts):
+            if t == label:
+                return next((parse_span(x) for x in texts[k + 1:] if x and x != label), None)
+        return None
+
+    left, used = after("Session time remaining"), after("Session duration")
+    return (left, used) if left and used is not None else None
+
+
+class _Quiet:
+    """Stands in for a Step where nothing should appear on screen."""
+    arg = ""
+
+    def note(self, text, color=None):
+        log(text)
+
+    def update(self, text):
+        pass
+
+
+def nx_panel_of(hwnd, profile, names, until):
+    """Bring up `profile`'s details panel and return its snapshot, or None. The name is
+    checked, so nothing is ever read from or pressed on another connection."""
+    last_open = 0.0
+    while time.time() < until:
+        snap = snapshot(hwnd)
+        if nx_details(snap)[0] == (profile or "").strip():
+            return snap
+        if nx_show_name(snap):
+            time.sleep(0.4)
+        elif time.time() - last_open > 2:
+            last_open = time.time()
+            nx_open_details(hwnd, profile, names, _Quiet())
+        time.sleep(UI_POLL)
+    return None
+
+
+def nx_read_session(hwnd, profile, names, timeout=10):
+    """Open Advanced Details, read the session times, fold it away again."""
+    until = time.time() + timeout
+    snap = nx_panel_of(hwnd, profile, names, until)
+    if not snap or not press(s_find(snap, "Button", "Advanced Details")):
+        return None
+    found = None
+    while not found and time.time() < until:
+        time.sleep(0.4)
+        snap = snapshot(hwnd)
+        found = s_session(snap)
+    nx_show_name(snap)
+    return found
+
+
+def read_session(profile, names):
+    """(seconds left, seconds used) of the running session, or None. Never opens Ivanti: New-UX
+    is read if its window exists, Classic if its 'Advanced details' window is open."""
+    if os.name != "nt" or not profile or screen_unavailable():
+        return None
+    guard = None
+    try:
+        _iuia()
+        hwnd = find_newux_hwnd()
+        if hwnd:
+            guard = FocusGuard(_Quiet()) if FOCUS_GUARD else None
+            return nx_read_session(hwnd, profile, names)
+        return classic_read_session(profile)
+    except Exception as e:
+        log(f"couldn't read the session time: {type(e).__name__}: {e}")
+        return None
+    finally:
+        if guard:
+            guard.stop()
+
+
+def classic_read_session(profile):
+    for hwnd, title in classic_windows():
+        if title.strip() == f"Advanced details: {profile}":
+            return s_session(snapshot(hwnd))
+    return None
+
+
+def disconnect_ivanti(profile, names, timeout=20) -> bool:
+    """Press Disconnect on `profile` and wait until the tunnel is down."""
+    guard = FocusGuard(_Quiet()) if (FOCUS_GUARD and os.name == "nt") else None
+    try:
+        _iuia()
+        until = time.time() + timeout
+        hwnd = find_newux_hwnd()
+        main = next((h for h, t in classic_windows() if t == MAIN_TITLE), None) if not hwnd else None
+        if not hwnd and not main:
+            start_pulse(_Quiet(), show=True)
+        pressed = False
+        while time.time() < until:
+            if not tunnel_adapter():
+                return True
+            if not pressed:
+                hwnd = find_newux_hwnd()
+                if hwnd:
+                    snap = nx_panel_of(hwnd, profile, names, until)
+                    pressed = bool(snap) and press(s_find(snap, "Button", "Disconnect"))
+                else:
+                    main = next((h for h, t in classic_windows() if t == MAIN_TITLE), None)
+                    row = s_profile_row(snapshot(main), profile, names or [profile])[0] if main else None
+                    pressed = bool(row) and press(row.get("disconnect"))
+            time.sleep(0.5)
+        return not tunnel_adapter()
+    except Exception as e:
+        log(f"couldn't disconnect: {type(e).__name__}: {e}")
+        return not tunnel_adapter()
+    finally:
+        if guard:
+            guard.stop()
+
+
+class SessionTimer:
+    """Knows when the server will end the running session (watch mode)."""
+
+    def __init__(self):
+        self.names = [n for n, _ in ivanti_profiles()]
+        saved = load_settings().get("profile")
+        self.profile = saved if saved in self.names else self.names[0] if len(self.names) == 1 else None
+        self.start = self.limit = None
+        self.warned, self.reads, self.next_read = False, 0, 0.0
+
+    def connected(self, start=None):
+        """A session is up. `start`: when it began, if we logged in ourselves."""
+        self.start, self.warned, self.reads, self.next_read = start, False, 0, 0.0
+        self.limit = (load_settings().get("session_limits") or {}).get(self.profile)
+        self.read()
+
+    def read(self):
+        """Ask Ivanti. What it says always wins over what we remembered."""
+        self.reads, self.next_read = self.reads + 1, time.time() + 600
+        if DASH:
+            DASH.act = {"verb": "Reading", "detail": "reading the session time", "t0": time.perf_counter(),
+                        "row": "Watch"}
+        try:
+            self._learned(read_session(self.profile, self.names))
+        finally:
+            if DASH:
+                DASH.act = None
+
+    def _learned(self, found):
+        if not found:
+            return
+        left, used = found
+        self.start, limit = time.time() - used, left + used
+        if self.limit is None or abs(limit - self.limit) > 5:
+            log(f"session limit: {fmt_dur(limit)}")
+            save_settings(session_limits={**(load_settings().get("session_limits") or {}), self.profile: limit})
+        self.limit = limit
+
+    def tick(self):
+        """While connected, every check: fill in what's missing."""
+        left = self.left()
+        if left is not None and left < -120:             # outlived it: extended, or a new session
+            self.start, self.reads = None, 0
+        if self.ends() is None and self.profile:
+            if self.reads < 4 and time.time() >= self.next_read and not screen_unavailable():
+                self.read()
+            elif os.name == "nt":
+                with contextlib.suppress(Exception):     # Classic: you opened its details window
+                    self._learned(classic_read_session(self.profile))
+
+    def ends(self):
+        return self.start + self.limit if self.start and self.limit else None
+
+    def left(self):
+        return self.ends() - time.time() if self.ends() else None
+
+    def text(self):
+        return f" · session ends {time.strftime('%H:%M', time.localtime(self.ends()))}" if self.ends() else ""
 
 
 def connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
@@ -2791,7 +3040,8 @@ def step_vpn(max_tries=None, offline_wait=None):
         taskbar("ok")
         return True
     s = Step("Ivanti", "connect", "Tunneling")
-    STATS["suspended"] = False
+    STATS["suspended"], STATS["session_start"] = False, None
+    tokens_before = STATS["tokens_sent"]
     taskbar("busy")
     try:
         profile, names = pick_profile(s)
@@ -2823,6 +3073,8 @@ def step_vpn(max_tries=None, offline_wait=None):
         s.fail(str(e))
         taskbar("error")
         return False
+    if STATS["tokens_sent"] > tokens_before:         # a real login (not Ivanti resuming by itself)
+        STATS["session_start"] = time.time()
     if MINIMIZE_IVANTI:
         minimize_ivanti()
     s.note("connected, letting Ivanti settle its routes")

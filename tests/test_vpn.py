@@ -13,6 +13,8 @@ import os
 import re
 import sys
 import tempfile
+import time
+import types
 import unittest
 from unittest import mock
 
@@ -36,6 +38,8 @@ def load_page(name):
         rect = tuple(map(int, pos.groups())) if pos else (0, y * 10, 100, y * 10 + 10)
         ctls.append(vpn.Ctl(ast.literal_eval(m.group(2)), m.group(1), m.group(3), m.group(4),
                             "[disabled]" not in m.group(5), rect))
+    if any("@" in m.group(5) for m in rows):
+        return ctls                                          # the dump has real positions
     groups = [c for c in ctls if c.ctype == "Group"]          # a connection's row spans its controls
     for k, g in enumerate(groups):
         bottom = groups[k + 1].rect[1] if k + 1 < len(groups) else g.rect[1] + 40
@@ -57,7 +61,10 @@ class Clock:
         self.now += s
 
     def strftime(self, fmt, *a):
-        return "12:00:00"
+        return time.strftime(fmt, *a) if a else "12:00:00"
+
+    def localtime(self, t):
+        return time.localtime(t)
 
 
 class FakeIvanti:
@@ -201,6 +208,13 @@ class LoginTest(unittest.TestCase):
         self.login([("nx_disconnected", {"after": (20, 1)}), ("nx_token", {"Connect": 2}), ("UP", {})])
         self.assertEqual(self.ivanti.pressed, ["Connect", "Connect", "Connect"])
 
+    def test_login_when_advanced_details_was_left_open(self):
+        page = [c for c in load_page("nx_connected_advanced") if not c.name.startswith(("Disconnect", "Suspend"))]
+        real = FakeIvanti.snapshot
+        with mock.patch.object(FakeIvanti, "snapshot", lambda s, h: page if s.k == 0 else real(s, h)):
+            self.login([("nx_connected_advanced", {"Connection Information": 1}), ("nx_disconnected", {"Connect": 2}), ("UP", {})])
+        self.assertEqual(self.ivanti.pressed, ["Connection Information", "Connect"])
+
     # ---- account lockout protection: the tests that matter most
     def test_rejected_token_is_sent_only_once_per_automatic_try(self):
         with self.assertRaisesRegex(vpn.StepFailed, "token rejected"):
@@ -252,6 +266,13 @@ class PageTest(unittest.TestCase):
         self.assertEqual((sorted(row), status), (["connect"], "disconnected"))
 
 
+class ClassicTest(unittest.TestCase):
+    def test_disconnect_button_of_the_real_window(self):
+        row, status = vpn.s_profile_row(load_page("classic_connected"), "Office", ["Office"])
+        self.assertIn("disconnect", row)
+        self.assertEqual(status, "connected")
+
+
 class ColourTest(unittest.TestCase):
     def test_every_press_changes_the_colour_and_reaches_all(self):
         saved = {}
@@ -264,6 +285,141 @@ class ColourTest(unittest.TestCase):
                 self.assertNotEqual(vpn.ACCENT, before)
                 self.assertEqual(saved["accent"], names[-1])
         self.assertEqual(set(names), set(vpn.ACCENTS) | {"random"})
+
+
+class SessionTest(unittest.TestCase):
+    H8 = 8 * 3600
+
+    def test_time_formats(self):
+        for text, want in {"00d 07h 56m 40s": 28600, "7h 58m 21s": 28701, "1m 39s": 99, "1d 02h": 93600,
+                           "0s": 0, "VPN": None, "": None, "31 MB": None, "10.0.0.10": None}.items():
+            self.assertEqual(vpn.parse_span(text), want, text)
+
+    def test_both_ivanti_versions_add_up_to_the_limit(self):
+        for page in ("nx_connected_advanced", "classic_advanced"):
+            self.assertEqual(sum(vpn.s_session(load_page(page))), self.H8, page)
+        self.assertIsNone(vpn.s_session(load_page("nx_connected")))
+
+    def read(self, script, profile="Office"):
+        clock = Clock()
+        iv = FakeIvanti(script, clock)
+        vpn.nx_open_details.missing_since = 0
+        with mock.patch.multiple(vpn, time=clock, snapshot=iv.snapshot, press=iv.press):
+            return vpn.nx_read_session(1, profile, ["Office", "Test"]), iv.pressed
+
+    def test_reads_and_folds_the_details_away_again(self):
+        found, pressed = self.read([("nx_connected", {"Advanced Details": 1}),
+                                    ("nx_connected_advanced", {"Connection Information": 0})])
+        self.assertEqual(sum(found), self.H8)
+        self.assertEqual(pressed, ["Advanced Details", "Connection Information"])
+
+    def test_checks_the_name_even_if_advanced_details_was_open(self):
+        found, pressed = self.read([("nx_connected_advanced", {"Connection Information": 1}),
+                                    ("nx_connected", {"Advanced Details": 0})])
+        self.assertEqual(sum(found), self.H8)
+        self.assertEqual(pressed[0], "Connection Information")
+
+    def test_never_reads_another_connection(self):
+        found, pressed = self.read([("nx_connected", {"Advanced Details": 1}), ("nx_connected_advanced", {})],
+                                   profile="Test")
+        self.assertIsNone(found)
+        self.assertNotIn("Advanced Details", pressed)
+
+    # ---- the real watch loop on a simulated clock
+    def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True):
+        clock = Clock()
+        t0, settings, events, rows = clock.now, {}, [], []
+        vpnstate = {"since": clock.now, "logins": [], "cuts": 0}
+        keys = [(t0 + t, k) for t, k in keys] + [(t0 + hours * 3600, "\x1b")]
+
+        def adapter(strict=False):
+            since = vpnstate["since"]
+            if since and clock.now - since >= limit:
+                vpnstate["since"] = None                      # the server ends the session
+            return "Juniper Networks Virtual Adapter" if vpnstate["since"] else None
+
+        def step_vpn(**kw):
+            clock.sleep(20)
+            vpnstate["since"] = clock.now
+            vpnstate["logins"].append(clock.now - t0)
+            vpn.STATS["session_start"] = clock.now
+            return True
+
+        def disconnect(profile, names):
+            if disconnects:
+                vpnstate["since"], vpnstate["cuts"] = None, vpnstate["cuts"] + 1
+            return disconnects
+
+        def read(profile, names):
+            used = clock.now - vpnstate["since"]
+            return (limit - used, used) if readable else None
+
+        class Screen:
+            rows, flash, act, idle = {}, None, None, ""
+            def set_row(self, label, color, text, secs=None):
+                self.rows[label] = (color, text, secs)
+                if label == "Watch" and (not rows or rows[-1] != text.split(" · session")[-1]):
+                    rows.append(text.split(" · session")[-1])
+            def event(self, text, color=None):
+                events.append((round(clock.now - t0), text))
+            redraw = lambda self: None
+
+        nif = types.SimpleNamespace(index=1, alias="Wi-Fi", gateway="192.168.1.1")
+        slow = clock.sleep
+        clock.sleep = lambda s: slow(max(s, 0.5))
+        kb = types.SimpleNamespace(kbhit=lambda: bool(keys) and clock.now >= keys[0][0],
+                                   getwch=lambda: keys.pop(0)[1])
+        with mock.patch.multiple(
+                vpn, time=clock, msvcrt=kb, DASH=Screen(), WATCHING=False, tunnel_adapter=adapter, step_vpn=step_vpn,
+                disconnect_ivanti=disconnect, read_session=read, classic_read_session=lambda p: None,
+                ivanti_profiles=lambda: [("Office", "vpn.example.com")], load_settings=lambda: settings,
+                save_settings=lambda **kw: settings.update(kw), start_display_watch=lambda: None,
+                screen_unavailable=lambda: "", reach_check=lambda h: (True, ""), vpn_server_host=lambda *a: "x",
+                internet_interfaces=lambda: [nif], forward_table=lambda: [], plan=lambda *a: ({}, [], []),
+                step_routes=lambda **kw: nif, step_check=lambda n: None, taskbar=lambda s: None,
+                totp_secret=lambda: "S",
+                STATS={"tokens_sent": 0, "session_start": clock.now if start_now else None}):
+            vpn.watch_loop(nif)
+        self.events, self.rows, self.settings, self.vpnstate = events, rows, settings, vpnstate
+        return [t for _, t in events]
+
+    def test_a_whole_night(self):
+        texts = self.watch()
+        self.assertEqual(self.settings["session_limits"], {"Office": self.H8})
+        warned = [t for t, x in self.events if "ends this session" in x]
+        self.assertEqual(len(warned), 1)
+        self.assertAlmostEqual(warned[0], self.H8 - 600, delta=15)
+        self.assertIn("session limit reached (8h 00m) - reconnecting", texts)
+        self.assertNotIn("VPN dropped - reconnecting", texts)
+        self.assertEqual(len(self.vpnstate["logins"]), 1)
+
+    def test_c_twice_gives_a_full_new_session(self):
+        texts = self.watch(keys=[(7200, "c"), (7202, "c")], hours=9.5)
+        self.assertEqual(self.vpnstate["cuts"], 1)
+        self.assertEqual(len(self.vpnstate["logins"]), 1)       # 8 h from then on, not from the start
+        self.assertNotIn("VPN dropped - reconnecting", texts)
+
+    def test_c_once_does_nothing(self):
+        self.watch(keys=[(7200, "c"), (7300, "c")], hours=3)
+        self.assertEqual((self.vpnstate["cuts"], self.vpnstate["logins"]), (0, []))
+
+    def test_failed_disconnect_keeps_the_session(self):
+        texts = self.watch(keys=[(60, "c"), (61, "c")], hours=1, disconnects=False)
+        self.assertTrue(any("couldn't disconnect" in t for t in texts))
+        self.assertEqual(self.vpnstate["logins"], [])
+
+    def test_works_as_before_when_the_time_cannot_be_read(self):
+        texts = self.watch(readable=False)
+        self.assertIn("VPN dropped - reconnecting", texts)
+        self.assertFalse(any("session" in t for t in texts))
+
+    def test_no_code_is_used_twice_across_connects(self):
+        clock = Clock()
+        totp = types.SimpleNamespace(interval=30, now=lambda: f"{int(clock.now // 30) % 10**6:06d}")
+        with mock.patch.multiple(vpn, time=clock, STATS={"tokens_sent": 0}), \
+                mock.patch.dict(sys.modules, pyotp=types.SimpleNamespace(TOTP=lambda s: totp)):
+            first = vpn.fresh_code("S", "", FakeStep())
+            self.assertNotEqual(vpn.fresh_code("S", "", FakeStep()), first)
 
 
 class RouteTest(unittest.TestCase):

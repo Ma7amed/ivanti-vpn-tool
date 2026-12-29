@@ -1,0 +1,26 @@
+Button     'Minimize'                                 id=1019 class=Button  @1672,382,1692,402
+Button     'Close'                                    id=1021 class=Button  @1692,382,1712,402
+Image      ''                                         id=8036404 class=ATL:012E27D8  @1405,384,1581,428
+Text       '© 2010-2026 by Ivanti, Inc.\nAll rights reserved' id=8040640 class=ATL:012E27D8  @1405,763,1534,791
+Button     'File'                                     id=11000 class=JAM_BitmapButton  @1405,436,1438,453
+Button     'Help'                                     id=11001 class=JAM_BitmapButton  @1443,436,1482,453
+Thumb      ''                                         id=59393 class=JAM_GRIP  @1702,794,1719,811
+Text       ''                                         id=8022040 class=ATL:012E0758  @1405,462,1710,727
+Button     'Connections'                              id=10301 class=JAM_BitmapButton  @1407,464,1708,495
+Button     'Add Connection'                           id=10100 class=JAM_BitmapButton  @1613,467,1643,490
+Button     'Edit Connection'                          id=10103 class=JAM_BitmapButton  @1643,467,1673,490
+Button     'Delete Connection'                        id=10101 class=JAM_BitmapButton  @1673,467,1703,490
+Text       ''                                         id=10302 class=JAM_LIST_WINDOW  @1407,495,1708,598
+Image      'Office'                                       id=10307 class=JAM_LISTITEM  @1407,495,1708,598
+Pane       'Connect'                                  id=10211 class=ATL:012DF808  @1587,498,1617,528
+Text       'Server URL:'                              id= class=ATL:012E27D8  @1410,538,1480,552
+Text       'vpn.example.com/support'                id=10299 class=ATL:012E27D8  @1483,538,1622,553
+Text       'Status:'                                  id= class=ATL:012E27D8  @1410,558,1480,572
+Text       'Connected'                                id=10299 class=ATL:012E27D8  @1483,558,1543,573
+Text       'Compliance:'                              id= class=ATL:012E27D8  @1410,578,1480,592
+Text       'Meets security policies'                  id=10299 class=ATL:012E27D8  @1483,578,1607,593
+Button     'Click to hide details'                    id=10212 class=JAM_BitmapButton  @1416,499,1425,508
+Text       'Office'                                       id=10299 class=ATL:012E27D8  @1429,495,1585,510
+Text       'Connected'                                id=10299 class=ATL:012E27D8  @1429,510,1585,524
+Button     'Disconnect'                               id=10104 class=JAM_BitmapButton  @1619,501,1703,525
+Button     'Close'                                    id=2 class=Button  @1621,758,1711,794

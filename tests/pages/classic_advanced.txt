@@ -1,0 +1,60 @@
+Image      ''                                         id=113532404 class=ATL:012E27D8  @753,497,929,541
+Text       'Advanced details: Office'                     id=113561484 class=ATL:012E27D8  @753,571,1133,592
+Thumb      ''                                         id=59393 class=JAM_GRIP  @1125,904,1142,921
+Button     'Refresh'                                  id=10218 class=JAM_BitmapButton  @952,869,1042,905
+Button     'Close'                                    id=10204 class=JAM_BitmapButton  @1046,869,1136,905
+Pane       ''                                         id=113925208 class=ATL:012E3258  @754,602,1132,852
+Pane       ''                                         id= class=Shell Embedding  @756,604,1130,850
+Pane       ''                                         id= class=Shell DocObject View  @756,604,1130,850
+Pane       'about:blank'                              id= class=Internet Explorer_Server  @756,604,1130,850
+Pane       ''                                         id= class=  @756,604,1130,842
+Table      ''                                         id= class=  @756,604,1130,770
+DataItem   ''                                         id= class=  @759,610,764,627
+DataItem   'Session time remaining:'                  id= class=  @767,610,992,627
+Text       'Session time remaining:'                  id= class=  @768,611,910,626
+DataItem   '7h 58m 21s'                               id= class=  @995,610,1119,627
+Text       '7h 58m 21s'                               id= class=  @1050,611,1118,626
+DataItem   ''                                         id= class=  @1122,610,1127,627
+DataItem   ''                                         id= class=  @759,630,764,647
+DataItem   'Session duration:'                        id= class=  @767,630,992,647
+Text       'Session duration:'                        id= class=  @768,631,872,646
+DataItem   '1m 39s'                                   id= class=  @995,630,1119,647
+Text       '1m 39s'                                   id= class=  @1075,631,1118,646
+DataItem   ''                                         id= class=  @1122,630,1127,647
+DataItem   ''                                         id= class=  @759,650,764,667
+DataItem   'Tunnel type:'                             id= class=  @767,650,992,667
+Text       'Tunnel type:'                             id= class=  @768,651,843,666
+DataItem   'VPN'                                      id= class=  @995,650,1119,667
+Text       'VPN'                                      id= class=  @1091,651,1118,666
+DataItem   ''                                         id= class=  @1122,650,1127,667
+DataItem   ''                                         id= class=  @759,670,764,687
+DataItem   'VPN type:'                                id= class=  @767,670,992,687
+Text       'VPN type:'                                id= class=  @768,671,830,686
+DataItem   'ESP'                                      id= class=  @995,670,1119,687
+Text       'ESP'                                      id= class=  @1092,671,1118,686
+DataItem   ''                                         id= class=  @1122,670,1127,687
+DataItem   ''                                         id= class=  @759,690,764,707
+DataItem   'Assigned IPv4:'                           id= class=  @767,690,992,707
+Text       'Assigned IPv4:'                           id= class=  @768,691,858,706
+DataItem   '10.0.0.10'                             id= class=  @995,690,1119,707
+Text       '10.0.0.10'                             id= class=  @1042,691,1118,706
+DataItem   ''                                         id= class=  @1122,690,1127,707
+DataItem   ''                                         id= class=  @759,710,764,727
+DataItem   'Bytes in:'                                id= class=  @767,710,992,727
+Text       'Bytes in:'                                id= class=  @768,711,821,726
+DataItem   '15228'                                    id= class=  @995,710,1119,727
+Text       '15228'                                    id= class=  @1082,711,1118,726
+DataItem   ''                                         id= class=  @1122,710,1127,727
+DataItem   ''                                         id= class=  @759,730,764,747
+DataItem   'Bytes out:'                               id= class=  @767,730,992,747
+Text       'Bytes out:'                               id= class=  @768,731,829,746
+DataItem   '18635'                                    id= class=  @995,730,1119,747
+Text       '18635'                                    id= class=  @1082,731,1118,746
+DataItem   ''                                         id= class=  @1122,730,1127,747
+DataItem   ''                                         id= class=  @759,750,764,767
+DataItem   'Connection source:'                       id= class=  @767,750,992,767
+Text       'Connection source:'                       id= class=  @768,751,884,766
+DataItem   'User-added'                               id= class=  @995,750,1119,767
+Text       'User-added'                               id= class=  @1050,751,1118,766
+DataItem   ''                                         id= class=  @1122,750,1127,767
+CheckBox   'Automatically refresh'                    id=10157 class=ATL:012DF928  @752,859,918,879

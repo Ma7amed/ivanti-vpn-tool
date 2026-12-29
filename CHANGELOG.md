@@ -2,6 +2,17 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.10] - 2026-12-29
+- Watch mode shows when the server will end the session ("session ends 04:50"), read from Ivanti's own Advanced Details, so it's right for every user's limit. It warns 10 minutes before (`SESSION_WARN_MINUTES`)
+- **c** twice in watch mode: disconnect and log in again for a full new session, e.g. before leaving the laptop for the night
+- When the limit ends the session, Recent says so instead of "VPN dropped"
+- Fixed: a login could get stuck when Advanced Details was left open in Ivanti
+- Fixed: two connects within 30 seconds could send the same code twice
+
+## [20261229.9] - 2026-12-29
+- Every running step uses the breathing dot, so all symbols line up (the star was off-centre)
+- Fixed: Watch showed a frozen "for 0s" while reconnecting - it now says "reconnecting", with the try number after a failure
+
 ## [20261229.8] - 2026-12-29
 - Watch mode: **t** changes the colour (remembered; the last choice is random at every start)
 - The Watch symbol lines up with the dots above it
