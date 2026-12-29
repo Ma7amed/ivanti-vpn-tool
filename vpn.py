@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.4"
+TOOL_VERSION = "20261229.5"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -166,6 +166,7 @@ ACCENTS = {
     "sky":      (110, 175, 245),
     "rose":     (236, 128, 160),
 }
+STATUS_WIDTH = "fit"              # status screen: "fit" = longest line, "full" = whole window
 ACCENT_NAME = "random"            # or fix one: "claude", "lavender", "sky", "rose"
 ACCENT = ACCENTS.get(ACCENT_NAME) or random.choice(list(ACCENTS.values()))
 WHITE, GREEN, RED, YELLOW = (235, 235, 235), (78, 186, 101), (230, 92, 92), (230, 185, 75)
@@ -354,7 +355,7 @@ class Dash:
             return f"  {fg(GREY)}esc to stop · r to redraw{RESET}"
         return ""
 
-    def _row_line(self, branch, label, width):
+    def _row_line(self, branch, label, width, measure=False):
         """One status row: '├ ● Routes    text ................ 0.4s'"""
         spin = SPIN[self.tick % len(SPIN)]
         live_row = (self.act.get("row") or "Start") if self.act else None
@@ -367,10 +368,12 @@ class Dash:
             live = label == "Watch" and self.idle and not self.act
             mark = fg(c) + (spin if live else "●")
             name, tcol = f"{label:<9}", (None if c == GREEN else c)   # None = terminal's text colour
-            secs = "" if sec is None else (f"{sec:.1f}s" if sec < 10 else f"{sec:.0f}s")
+            secs = "" if sec is None or sec < 1 else (f"{sec:.1f}s" if sec < 10 else f"{sec:.0f}s")
         else:
             mark, name, text, tcol, secs = fg(GREY) + "○", f"{label:<9}", self.PENDING.get(label, ""), GREY, ""
         head = f"  {fg(GREY)}{branch}{RESET} {mark}{RESET} {name} "
+        if measure:                                        # natural width, nothing cut
+            return vlen(head) + len(text) + (len(secs) + 3 if secs else 0)
         avail = width - vlen(head) - (len(secs) + 2 if secs else 0)
         if len(text) > avail > 8:
             text = text[: avail - 1] + "…"                  # keep the time visible
@@ -388,8 +391,14 @@ class Dash:
             w, h = max(50, size.columns), max(14, size.lines)
         except OSError:
             w, h = 100, 30
-        width = min(w - 2, 72)
         wm = self.WORDMARK
+        labels_ = list(self.ROW_ORDER) + [k for k in self.rows if k not in self.ROW_ORDER]
+        if STATUS_WIDTH == "full":
+            width = w - 2
+        else:                                              # "fit": the longest line, logo at least
+            need = max([len(wm[0]) + 3 + vlen(tool_link()) + 2] +
+                       [self._row_line("├", l, 0, measure=True) for l in labels_])
+            width = min(w - 2, need)
         side = [f"{BOLD}v{TOOL_VERSION}{RESET}", f"{fg(GREY)}{self.mode_text}{RESET}",
                 f"{fg(GREY)}{tool_link()}{RESET}"]
         lines = [""]
