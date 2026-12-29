@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.6] - 2026-12-29
+- `vpn update`, `vpn profile`, `vpn setup`, `vpn install`, `vpn help`… use the new style too: the VPN TOOL logo header, steps as a tree, the picker as a tree, quiet grey details
+
 ## [20261229.5] - 2026-12-29
 - Status screen: no more cut-off lines - the status area is as wide as its longest line (never wider than the window), and the accent line under the logo follows it (`STATUS_WIDTH = "full"` uses the whole window instead)
 - Step times are shown only when a step took 1s or more

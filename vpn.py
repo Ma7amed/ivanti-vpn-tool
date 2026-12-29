@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.5"
+TOOL_VERSION = "20261229.6"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -279,17 +279,32 @@ def frame(lines, color=ACCENT, width=None):
     return rows
 
 
+WORDMARK = ("█ █ █▀█ █▄ █   ▀█▀ █▀█ █▀█ █  ",
+            "▀▄▀ █▀▀ █ ▀█    █  █▄█ █▄█ █▄▄")
+
+
+def logo_header(mode_text: str, width=None, w=None):
+    """The VPN TOOL logo with version, mode and link beside it, and the accent rule."""
+    w = w or cols()
+    side = [f"{BOLD}v{TOOL_VERSION}{RESET}", f"{fg(GREY)}{mode_text}{RESET}", f"{fg(GREY)}{tool_link()}{RESET}"]
+    width = width or min(w - 2, len(WORDMARK[0]) + 3 + vlen(tool_link()) + 2)
+    lines = [""]
+    if w >= len(WORDMARK[0]) + 40:
+        lines += [f"  {fg(ACCENT)}{WORDMARK[0]}{RESET}   {side[0]}",
+                  f"  {fg(ACCENT)}{WORDMARK[1]}{RESET}   {side[1]}",
+                  f"  {' ' * len(WORDMARK[0])}   {side[2]}"]
+    else:
+        lines += [f"  {fg(ACCENT)}{G['star']} {BOLD}VPN Tool{RESET}  {side[0]}", f"  {side[1]} · {side[2]}"]
+    lines.append(f"  {fg(ACCENT)}{'─' * (width - 2)}{RESET}")
+    return lines
+
+
 def welcome(mode_text: str):
-    out()
-    for row in frame([
-        f"{fg(ACCENT)}{G['star']}{RESET} Welcome to {BOLD}VPN Tool{RESET}!",
-        "",
-        f"  {fg(GREY)}{TOOL_DESCRIPTION}{RESET}",
-        "",
-        f"  {fg(GREY)}mode: {RESET}{mode_text}",
-        f"  {fg(GREY)}{tool_link()} · v{TOOL_VERSION}{RESET}",
-    ]):
-        out(row)
+    if not VT:
+        out(f"VPN Tool v{TOOL_VERSION} - {mode_text} - {TOOL_AUTHOR}\n")
+        return
+    for line in logo_header(mode_text):
+        out(line)
     out()
 
 
@@ -401,15 +416,7 @@ class Dash:
             width = min(w - 2, need)
         side = [f"{BOLD}v{TOOL_VERSION}{RESET}", f"{fg(GREY)}{self.mode_text}{RESET}",
                 f"{fg(GREY)}{tool_link()}{RESET}"]
-        lines = [""]
-        if w >= len(wm[0]) + 40:                              # wide enough for the wordmark
-            lines += [f"  {fg(ACCENT)}{wm[0]}{RESET}   {side[0]}",
-                      f"  {fg(ACCENT)}{wm[1]}{RESET}   {side[1]}",
-                      f"  {' ' * len(wm[0])}   {side[2]}"]
-        else:
-            lines += [f"  {fg(ACCENT)}{G['star']} {BOLD}VPN Tool{RESET}  {side[0]}",
-                      f"  {side[1]} · {side[2]}"]
-        lines.append(f"  {fg(ACCENT)}{'─' * (width - 2)}{RESET}")
+        lines = logo_header(self.mode_text, width=width, w=w)
 
         # ---- status tree: every row from the start
         labels = list(self.ROW_ORDER)
@@ -545,7 +552,8 @@ def say(text, color=WHITE, bullet_color=None):
         DASH.event(text, bullet_color or color)
         return
     log(text)
-    out(f"{fg(bullet_color or color)}●{RESET} {fg(color)}{text}{RESET}")
+    tc = fg(color) if color not in (WHITE, None) else ""
+    out(f"  {fg(GREY)}│{RESET} {fg(bullet_color or color)}●{RESET} {tc}{text}{RESET}")
 
 
 class StepFailed(Exception):
@@ -706,15 +714,16 @@ class Step:
 
     # ---- drawing
     def _header(self, bullet_color, extra=""):
-        arg = f"({self.arg})" if self.arg else ""
-        return cut_ansi(f"{bullet_color}●{RESET} {BOLD}{self.name}{RESET}{arg}{extra}", cols() - 1)
+        arg = f"  {fg(GREY)}{self.arg}{RESET}" if self.arg else ""
+        return cut_ansi(f"  {fg(GREY)}├{RESET} {bullet_color}●{RESET} {BOLD}{self.name}{RESET}{arg}{extra}",
+                        cols() - 1)
 
     def _status_line(self):
         g = SPIN[self.tick % len(SPIN)]
         el = int(time.perf_counter() - self.t0)
         info = f"{self.detail} · {el}s" if self.detail else f"{el}s"
-        return cut_ansi(f"{fg(ACCENT)}{g} {self.verb}…{RESET} {fg(GREY)}({info} · esc to cancel){RESET}",
-                        cols() - 1)
+        return cut_ansi(f"  {fg(GREY)}│{RESET}   {fg(ACCENT)}{g} {self.verb}…{RESET} "
+                        f"{fg(GREY)}({info} · esc to cancel){RESET}", cols() - 1)
 
     def _status(self):
         with LOCK:
@@ -747,9 +756,10 @@ class Step:
             self._status()
 
     def _line(self, text, color=None):
-        prefix = f"  {fg(GREY)}{G['elbow']}{RESET}  " if self.notes == 0 else "     "
+        prefix = f"  {fg(GREY)}│{RESET}     "
         self.notes += 1
-        return cut_ansi(prefix + (fg(color) if color else fg(GREY)) + text + RESET, cols() - 1)
+        c = "" if color == "default" else (fg(color) if color else fg(GREY))
+        return cut_ansi(prefix + c + text + RESET, cols() - 1)
 
     def note(self, text: str, color=None):
         log(f"[{self.name}] {text}")
@@ -799,12 +809,13 @@ class Step:
                 DASH.event(f"{STEP_ROW.get(self.name, self.name)}: {text}", bullet)
             return
         el = time.perf_counter() - self.t0
-        result = self._line(f"{text}{fg(DARK)}  {el:.1f}s", color or WHITE)
+        took = f"{fg(GREY)}  {el:.1f}s" if el >= 1 else ""
+        result = self._line(f"{text}{took}", color or "default")
         if VT:
             with LOCK:
                 k = self.below + 1
                 sys.stdout.write(f"\r{CLR}\x1b[{k}A\r{self._header(fg(bullet))}{CLR}\x1b[{k}B\r")
-                sys.stdout.write(result + "\n\n")
+                sys.stdout.write(result + "\n")
                 sys.stdout.flush()
         else:
             out(ANSI_RE.sub("", result))
@@ -867,14 +878,15 @@ def choose(question: str, options, default=0):
     idx = default
 
     def rows():
-        lines = [f"{BOLD}{question}{RESET}", ""]
+        lines = [f"  {fg(GREY)}{question}{RESET}"]
         for i, o in enumerate(options):
+            br = "└" if i == len(options) - 1 else "├"
             if i == idx:
-                lines.append(f"{fg(ACCENT)}{G['arrow']} {i + 1}. {o}{RESET}")
+                lines.append(f"  {fg(GREY)}{br}{RESET} {fg(ACCENT)}{G['arrow']} {i + 1}. {BOLD}{o}{RESET}")
             else:
-                lines.append(f"  {fg(GREY)}{i + 1}.{RESET} {o}")
-        lines += ["", f"{fg(GREY)}↑/↓ or number · enter to select · esc to cancel{RESET}"]
-        return frame(lines, color=GREY)
+                lines.append(f"  {fg(GREY)}{br}   {i + 1}.{RESET} {o}")
+        lines += ["", f"  {fg(GREY)}↑/↓ or number · enter to select · esc to cancel{RESET}"]
+        return lines
 
     drawn = rows()
     out("\n".join(drawn))
@@ -3500,8 +3512,12 @@ def mode_help():
             ("vpn update", "update to the latest version from GitHub"),
             ("vpn inspect", "dump Ivanti window controls"),
             ("vpn help", "show this list")]
-    for cmd, what in rows:
-        out(f"  {fg(ACCENT)}{cmd:<13}{RESET}{fg(GREY)}{what}{RESET}")
+    out(f"  {fg(GREY)}commands{RESET}")
+    for k, (cmd, what) in enumerate(rows):
+        br = "└" if k == len(rows) - 1 else "├"
+        out(f"  {fg(GREY)}{br}{RESET} {fg(ACCENT)}{cmd:<13}{RESET}{what}")
+    out()
+    out(f"  {fg(GREY)}log: {LOG_FILE}{RESET}")
     out()
 
 
