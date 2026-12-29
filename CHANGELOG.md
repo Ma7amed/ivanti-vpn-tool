@@ -2,6 +2,16 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.3] - 2026-12-29
+- New status screen: a **VPN TOOL** logo with version, mode and link beside it; a **status** tree (Routes, Internet, VPN, Watch) that is there from the first moment - the line being worked on shows live in yellow with its timer, finished lines show how long they took; a quiet **recent** tree (grey, red dot = failure, newest in white); keys in the footer
+- Fixed: the screen showed a step only after it finished - it now shows it while it runs
+
+## [20261229.2] - 2026-12-29
+- Faster reactions: Ivanti is checked every 0.25s (was 0.4s), shorter pauses after Proceed / Retry, details menu reopened after 2s (was 3s)
+- More reliable: if Ivanti still shows Failed / Disconnected 15s after pressing Connect (and no prompt came), Connect is pressed again (up to 3x) instead of waiting 90s and restarting Ivanti
+- No more busy-looping when the Proceed button isn't ready yet
+- `vpn.log` now records timing: every Ivanti page with its time since start and how long reading the window took, every button press (how and how long), slow window reads, and errors that were silently skipped before
+
 ## [20261229] - 2026-12-29
 - Watch mode: also waits while the **display is off** (lid closed, screen timeout) - Windows pauses Ivanti's window then, so every attempt used to fail after 300s and watching stopped. It reconnects as soon as the screen is back on, not counted as a failure
 

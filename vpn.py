@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229"
+TOOL_VERSION = "20261229.3"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -306,19 +306,24 @@ def log(text):
 
 class Dash:
     """
-    Live status screen: redrawn in place, nothing scrolls, the header never leaves.
-      header box · one row per item (VPN / Routes / Internet / Watch) ·
-      'Recent' events (as many as fit) · bottom line = what's happening now
+    Live status screen (redrawn in place, nothing scrolls):
+      VPN TOOL wordmark + version / mode / link · accent rule ·
+      status tree (Routes, Internet, VPN, Watch - all there from the start; the one being
+      worked on shows live with its time) · recent tree (grey, red = failure) · footer
     """
-    ROW_ORDER = ["VPN", "Routes", "Internet", "Watch"]
+    ROW_ORDER = ["Routes", "Internet", "VPN", "Watch"]
+    PENDING = {"Routes": "waiting", "Internet": "checked after connecting",
+               "VPN": "waiting", "Watch": "starts when connected"}
+    WORDMARK = ("█ █ █▀█ █▄ █   ▀█▀ █▀█ █▀█ █  ",
+                "▀▄▀ █▀▀ █ ▀█    █  █▄█ █▄█ █▄▄")
 
     def __init__(self, mode_text):
         self.mode_text = mode_text
-        self.rows = {}                     # label -> (color, text)
+        self.rows = {}                     # label -> (color, text, seconds or None)
         self.events = deque(maxlen=300)    # (time, text, color)
-        self.act = None                    # {"verb", "detail", "t0"} while a step runs
-        self.idle = ""                     # bottom line when nothing runs (watching…)
-        self.bottom = None                 # bottom line override (questions, countdowns)
+        self.act = None                    # {"verb", "detail", "t0", "row"} while a step runs
+        self.idle = ""                     # set while watching
+        self.bottom = None                 # footer override (questions, countdowns)
         self.paused = False
         self.tick = 0
         self._title = ""
@@ -329,8 +334,11 @@ class Dash:
         threading.Thread(target=self._loop, daemon=True).start()
 
     # ---- model
-    def set_row(self, label, color, text):
-        self.rows[label] = (color, text)
+    def set_row(self, label, color, text, secs=None):
+        old = self.rows.get(label)
+        if secs is None and old and old[1] == text:
+            secs = old[2]
+        self.rows[label] = (color, text, secs)
 
     def event(self, text, color=GREY):
         self.events.append((time.strftime("%H:%M:%S"), text, color))
@@ -338,55 +346,91 @@ class Dash:
 
     # ---- drawing
     def _bottom_line(self):
-        return self.bottom or ""            # questions and countdowns; what's happening is under the rows
-
-    def _now_line(self):
-        g = fg(ACCENT) + SPIN[self.tick % len(SPIN)] + RESET
+        if self.bottom:
+            return self.bottom
         if self.act:
-            el = int(time.perf_counter() - self.act["t0"])
-            d = self.act["detail"]
-            info = f"{d} · {el}s" if d else f"{el}s"
-            return f"{g} {fg(ACCENT)}{self.act['verb']}…{RESET} {fg(GREY)}({info} · esc to cancel){RESET}"
+            return f"  {fg(GREY)}esc to cancel{RESET}"
         if self.idle:
-            return f"{g} {self.idle}"
+            return f"  {fg(GREY)}esc to stop · r to redraw{RESET}"
         return ""
+
+    def _row_line(self, branch, label, width):
+        """One status row: '├ ● Routes    text ................ 0.4s'"""
+        spin = SPIN[self.tick % len(SPIN)]
+        live_row = (self.act.get("row") or "Start") if self.act else None
+        if live_row == label:
+            el = time.perf_counter() - self.act["t0"]
+            d = self.act.get("detail") or f"{self.act['verb'].lower()}…"
+            mark, name, text, tcol, secs = fg(YELLOW) + spin, f"{BOLD}{label:<9}{RESET}", d, YELLOW, f"{el:.0f}s"
+        elif label in self.rows:
+            c, text, sec = self.rows[label]
+            live = label == "Watch" and self.idle and not self.act
+            mark = fg(c) + (spin if live else "●")
+            name, tcol = f"{label:<9}", (WHITE if c == GREEN else c)
+            secs = "" if sec is None else (f"{sec:.1f}s" if sec < 10 else f"{sec:.0f}s")
+        else:
+            mark, name, text, tcol, secs = fg(GREY) + "○", f"{label:<9}", self.PENDING.get(label, ""), GREY, ""
+        head = f"  {fg(GREY)}{branch}{RESET} {mark}{RESET} {name} "
+        avail = width - vlen(head) - (len(secs) + 2 if secs else 0)
+        if len(text) > avail > 8:
+            text = text[: avail - 1] + "…"                  # keep the time visible
+        left = head + f"{fg(tcol)}{text}{RESET}"
+        room = width - vlen(left) - 1
+        if secs and room > len(secs):
+            return left + " " * (room - len(secs) + 1) + f"{fg(YELLOW if live_row == label else GREY)}{secs}{RESET}"
+        return left
 
     def render(self):
         if self.paused:
             return
         try:
             size = os.get_terminal_size()
-            w, h = max(50, size.columns), max(12, size.lines)
+            w, h = max(50, size.columns), max(14, size.lines)
         except OSError:
             w, h = 100, 30
-        lines = [""] + frame([
-            f"{fg(ACCENT)}{G['star']}{RESET} {BOLD}VPN Tool{RESET}  {fg(GREY)}v{TOOL_VERSION}{RESET}",
-            f"  {fg(GREY)}mode:{RESET} {self.mode_text}  {fg(GREY)}· {tool_link()}{RESET}",
-        ]) + [""]
-        for label in self.ROW_ORDER + [k for k in self.rows if k not in self.ROW_ORDER]:
-            if label in self.rows:
-                c, t = self.rows[label]
-                lines.append(f"  {fg(GREY)}{label:<10}{RESET} {fg(c)}●{RESET} {t}")
-        now = self._now_line()
-        if now:
-            lines += ["", f"  {fg(GREY)}{'Now':<10}{RESET} {now}"]
-        lines += ["", f"  {BOLD}Recent{RESET}"]
-        room = h - len(lines) - 2          # keep a blank line + the bottom line
-        width = max(20, w - 1 - 14)        # text width after "  12:34:56  ● "
-        ev_lines = []                      # long events wrap onto extra lines
+        width = min(w - 2, 72)
+        wm = self.WORDMARK
+        side = [f"{BOLD}v{TOOL_VERSION}{RESET}", f"{fg(GREY)}{self.mode_text}{RESET}",
+                f"{fg(GREY)}{tool_link()}{RESET}"]
+        lines = [""]
+        if w >= len(wm[0]) + 40:                              # wide enough for the wordmark
+            lines += [f"  {fg(ACCENT)}{wm[0]}{RESET}   {side[0]}",
+                      f"  {fg(ACCENT)}{wm[1]}{RESET}   {side[1]}",
+                      f"  {' ' * len(wm[0])}   {side[2]}"]
+        else:
+            lines += [f"  {fg(ACCENT)}{G['star']} {BOLD}VPN Tool{RESET}  {side[0]}",
+                      f"  {side[1]} · {side[2]}"]
+        lines.append(f"  {fg(ACCENT)}{'─' * (width - 2)}{RESET}")
+
+        # ---- status tree: every row from the start
+        labels = list(self.ROW_ORDER)
+        live_row = (self.act.get("row") or "Start") if self.act else None
+        extra = [k for k in self.rows if k not in labels]
+        if live_row and live_row not in labels and live_row not in extra:
+            extra.append(live_row)                            # e.g. Setup while it runs
+        labels += extra
+        lines += ["", f"  {fg(GREY)}status{RESET}"]
+        for k, label in enumerate(labels):
+            lines.append(self._row_line("└" if k == len(labels) - 1 else "├", label, width))
+
+        # ---- recent tree: grey, red dot = failure, the newest in white
+        lines += ["", f"  {fg(GREY)}recent{RESET}"]
+        room = h - len(lines) - 2
+        twidth = max(20, w - 1 - 16)
         shown = list(self.events)[-max(room, 0):] if room > 0 else []
+        ev = []
         for n, (t, txt, c) in enumerate(shown):
-            newest = n == len(shown) - 1
+            last = n == len(shown) - 1
             plain = ANSI_RE.sub("", txt)
-            parts = textwrap.wrap(plain, width) if len(plain) > width else [plain]
-            tc = "" if newest else fg(GREY)          # history fades; the newest stays white
+            parts = textwrap.wrap(plain, twidth) if len(plain) > twidth else [plain]
+            dot = fg(RED) if c == RED else fg(GREY)
+            tc = fg(WHITE) if last else fg(GREY)
             for k, part in enumerate(parts or [""]):
-                ev_lines.append(f"  {fg(GREY)}{t}{RESET}  {fg(c)}●{RESET} {tc}{part}{RESET}" if k == 0
-                                else f"  {' ' * 8}    {tc}{part}{RESET}")
-        evs = ev_lines[-room:] if room > 0 else []
-        lines += evs
-        if not evs and room > 0:
-            lines.append(f"  {fg(GREY)}nothing yet{RESET}")
+                br = "└" if last and k == len(parts) - 1 else "│"
+                ev.append(f"  {fg(GREY)}{br} {t}{RESET}  {dot}●{RESET} {tc}{part}{RESET}" if k == 0
+                          else f"  {fg(GREY)}{br}{RESET} {' ' * 8}    {tc}{part}{RESET}")
+        ev = ev[-room:] if room > 0 else []
+        lines += ev if ev else ([f"  {fg(GREY)}└ nothing yet{RESET}"] if room > 0 else [])
         lines = lines[: h - 1]
         while len(lines) < h - 1:
             lines.append("")
@@ -642,7 +686,7 @@ class Step:
         Step.current = self
         log(f"[{name}] start {arg}")
         if DASH:
-            DASH.act = {"verb": verb, "detail": "", "t0": self.t0}
+            DASH.act = {"verb": verb, "detail": "", "t0": self.t0, "row": STEP_ROW.get(name, name)}
             return
         if VT:
             out(self._header(fg(WHITE)))
@@ -741,7 +785,7 @@ class Step:
         log(f"[{self.name}] {'OK' if bullet == GREEN else 'FAILED' if bullet == RED else 'DONE'}: {text} ({el:.1f}s)")
         if DASH:
             DASH.act = None
-            DASH.set_row(STEP_ROW.get(self.name, self.name), bullet, text)
+            DASH.set_row(STEP_ROW.get(self.name, self.name), bullet, text, secs=el)
             if bullet in (RED, YELLOW):
                 DASH.event(f"{STEP_ROW.get(self.name, self.name)}: {text}", bullet)
             return
@@ -922,7 +966,7 @@ def watch_loop(nif):
             info = f"{state} · retry {fails}/{WATCH_MAX_FAILS} in {fmt_dur(max(0, next_check - time.time()))}"
         if DASH:
             DASH.set_row("Watch", GREEN if state == "connected" else YELLOW, info)
-            DASH.idle = f"{fg(ACCENT)}Watching…{RESET} {fg(GREY)}(esc to stop · r to redraw){RESET}"
+            DASH.idle = "watching"
             return
         line = f"{fg(ACCENT)}{g} Watching…{RESET} {fg(GREY)}({info} · esc to stop){RESET}"
         out("\r" + cut_ansi(line, cols() - 1) + CLR, end="")
@@ -1918,7 +1962,7 @@ class FocusGuard:
 # type, id, enabled state and position, fetched in a single cached UI Automation call.
 # Actions (press, fill) then go to the one control that needs it.
 
-UI_POLL = 0.4               # seconds between passes while connecting
+UI_POLL = 0.25              # seconds between passes while connecting
 
 
 class Ctl:
@@ -1964,8 +2008,13 @@ def wrap_hwnd(hwnd):
     return UIAWrapper(UIAElementInfo(hwnd))
 
 
+_SNAP = {"slow_noted": False}
+_CLASSIC_ERRS = set()
+
+
 def snapshot(hwnd):
     """All controls of a window in one cached call (falls back to the slow walk)."""
+    t0 = time.perf_counter()
     try:
         iuia = _iuia()
         root = iuia.iuia.ElementFromHandle(hwnd)
@@ -1980,8 +2029,14 @@ def snapshot(hwnd):
             res.append(Ctl(e.CachedName, _CT_NAMES.get(e.CachedControlType, ""), e.CachedAutomationId,
                            e.CachedClassName, bool(e.CachedIsEnabled),
                            (r.left, r.top, r.right, r.bottom), el=e))
+        ms = (time.perf_counter() - t0) * 1000
+        if ms > 1000:
+            log(f"slow read of the Ivanti window: {ms:.0f} ms ({len(res)} controls)")
         return res
-    except Exception:
+    except Exception as e:
+        if not _SNAP["slow_noted"]:
+            _SNAP["slow_noted"] = True
+            log(f"fast read of the Ivanti window failed ({type(e).__name__}: {e}) - using the slow walk")
         res = []
         for c in wrap_hwnd(hwnd).descendants():
             i = c.element_info
@@ -1992,6 +2047,7 @@ def snapshot(hwnd):
                 rect = (0, 0, 0, 0)
             res.append(Ctl(i.name, i.control_type, i.automation_id, i.class_name,
                            c.is_enabled(), rect, wrapper=c))
+        log(f"slow walk took {(time.perf_counter() - t0) * 1000:.0f} ms ({len(res)} controls)")
         return res
 
 
@@ -2016,10 +2072,12 @@ def press(ctl) -> bool:
     """Press a control without the mouse; a click only as the very last resort."""
     if ctl is None:
         return False
+    t0 = time.perf_counter()
     w = ctl.wrap()
     for how in ("invoke", "select", "toggle"):
         with contextlib.suppress(Exception):
             getattr(w, how)()
+            log(f"pressed '{ctl.name}' ({how}, {(time.perf_counter() - t0) * 1000:.0f} ms)")
             return True
     pos = wintypes.POINT()
     with contextlib.suppress(Exception):
@@ -2211,6 +2269,25 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
     creds_noted = False
     t_start = last_progress = last_window_seen = time.time()
     end = time.time() + CONNECT_TIMEOUT
+    last_page, errors_logged, connect_presses, pressed_at = None, set(), 0, 0.0
+
+    def page_of(snap, texts):
+        """A short name for what Ivanti shows - logged when it changes."""
+        if "session already running" in " ".join(texts).lower():
+            return "old session"
+        if "Select a Session" in texts:
+            return "select a session"
+        if s_find(snap, "Button", "Retry"):
+            return "error + Retry: " + next((t for t in texts if re.search(r"\(\d{3,5}\)", t)), "?")
+        if "Pre Sign-In Notification" in texts:
+            return "pre sign-in (Proceed)"
+        if "Sign In" in texts:
+            if any(c.ctype == "Edit" and c.name == "Username" for c in snap):
+                return "sign in: username/password"
+            return "sign in: token" if any(c.ctype == "Edit" and c.name.lower().startswith(
+                "please enter your secondary token") for c in snap) else "sign in: (no token box yet)"
+        name, status = nx_details(snap)
+        return f"details: {name} · {status}" if name else "connection list"
 
     def restart(reason):
         nonlocal restarts, pressed_connect, tries, sent_at, box_missing_since
@@ -2244,9 +2321,15 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                 time.sleep(UI_POLL)
                 continue
             last_window_seen = time.time()
+            t_read = time.perf_counter()
             snap = snapshot(hwnd)
+            read_ms = (time.perf_counter() - t_read) * 1000
             texts = [c.name for c in snap if c.ctype == "Text"]
             low = " ".join(texts).lower()
+            page = page_of(snap, texts)
+            if page != last_page:
+                log(f"[New-UX] +{time.time() - t_start:.1f}s {page}  (read {read_ms:.0f} ms, {len(snap)} controls)")
+                last_page = page
 
             # ---- old session still open on the server
             if "session already running" in low:
@@ -2300,7 +2383,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                     pressed_connect, tries, sent_at, box_missing_since = True, 0, 0.0, None
                     last_progress = time.time()
                     step.update("retrying")
-                    time.sleep(1)
+                    time.sleep(0.5)
                     continue
 
             # ---- pre sign-in notice
@@ -2309,7 +2392,9 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                     step.note("accepted pre sign-in notice (Proceed)")
                     step.update("waiting for token prompt")
                     last_progress = time.time()
-                    time.sleep(0.6)
+                    time.sleep(0.3)
+                else:
+                    time.sleep(UI_POLL)                  # Proceed not ready yet - don't spin
                 continue
 
             # ---- sign-in panel asking for username + password (no saved login)
@@ -2380,7 +2465,7 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
             # ---- details panel / list
             name, status = nx_details(snap)
             if (name or "") != (profile or "").strip() and (profile or name is None):
-                if time.time() - last_open > 3:          # don't hammer the menu
+                if time.time() - last_open > 2:          # don't hammer the menu
                     last_open = time.time()
                     step.update(f"opening {profile or 'connection'} details")
                     nx_open_details(hwnd, profile, names, step)
@@ -2394,16 +2479,24 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
                             else f"{profile + ' ' if profile else ''}{status}")
             elif status == "suspended":
                 raise Suspended("suspended in Ivanti (by you) - not connecting; press Resume there")
-            elif status in ("disconnected", "failed") and not pressed_connect:
+            elif status in ("disconnected", "failed") and (
+                    not pressed_connect or (time.time() - pressed_at > 15 and connect_presses < 3)):
                 if press(s_find(snap, "Button", "Connect")):
-                    pressed_connect = True
+                    if pressed_connect:
+                        step.note(f"Ivanti still shows '{status}' - pressed Connect again")
+                    pressed_connect, pressed_at = True, time.time()
+                    connect_presses += 1
                     last_progress = time.time()
-                    step.note(f"pressed Connect{f' on {profile}' if profile else ''}")
+                    if connect_presses == 1:
+                        step.note(f"pressed Connect{f' on {profile}' if profile else ''}")
                     step.update("waiting for sign-in notice")
         except (StepFailed, KeyboardInterrupt):
             raise
-        except Exception:
-            pass                                        # UI changed mid-read - look again
+        except Exception as e:                          # UI changed mid-read - look again
+            key = f"{type(e).__name__}: {e}"[:160]
+            if key not in errors_logged:                # log each kind once per attempt
+                errors_logged.add(key)
+                log(f"[New-UX] +{time.time() - t_start:.1f}s read error (looking again): {key}")
         if (pressed_connect or busy_noted) and time.time() - last_progress > STALL_SECONDS:
             restart("Ivanti seems stuck")
             continue
@@ -2610,8 +2703,11 @@ def _connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
                 continue
         except (StepFailed, KeyboardInterrupt):
             raise
-        except Exception:
-            pass   # a window closed/changed mid-action - just look again
+        except Exception as e:   # a window closed/changed mid-action - just look again
+            key = f"{type(e).__name__}: {e}"[:160]
+            if key not in _CLASSIC_ERRS:
+                _CLASSIC_ERRS.add(key)
+                log(f"[Classic] read error (looking again): {key}")
         if (pressed_connect or ivanti_busy_noted) and time.time() - last_progress > STALL_SECONDS:
             titles = ", ".join(sorted({t for _, t in classic_windows() if t != MAIN_TITLE})) or "none"
             step.note(f"no progress for {STALL_SECONDS}s (open Ivanti windows: {titles})", YELLOW)
@@ -2939,7 +3035,7 @@ def ensure_packages(modules):
     if FROZEN:
         return True
     if DASH:
-        DASH.act = {"verb": "Starting", "detail": "checking Python packages", "t0": time.perf_counter()}
+        DASH.act = {"verb": "Starting", "detail": "checking Python packages", "t0": time.perf_counter(), "row": "Start"}
     missing = [m for m in modules if importlib.util.find_spec(m) is None]
     log(f"python packages: {'missing ' + ', '.join(missing) if missing else 'ok'}")
     if DASH:
@@ -3011,7 +3107,7 @@ def mode_connect(routes_only=False, watch=False):
     pre = None
     log("checking network adapters")
     if DASH:
-        DASH.act = {"verb": "Starting", "detail": "checking network adapters", "t0": time.perf_counter()}
+        DASH.act = {"verb": "Starting", "detail": "checking network adapters", "t0": time.perf_counter(), "row": "Start"}
     try:
         up = tunnel_adapter(strict=True)
         log(f"network adapters: ok (tunnel {'up' if up else 'down'})")
