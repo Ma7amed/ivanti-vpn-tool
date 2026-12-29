@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229] - 2026-12-29
+- Watch mode: also waits while the **display is off** (lid closed, screen timeout) - Windows pauses Ivanti's window then, so every attempt used to fail after 300s and watching stopped. It reconnects as soon as the screen is back on, not counted as a failure
+
 ## [20261225.2] - 2026-12-25
 - Network adapters are read without asking each driver for traffic statistics (GetIfTable2Ex) - a stuck network driver no longer makes the tool hang at start; if Windows still doesn't answer within 10s, the tool says so (restart / update drivers)
 

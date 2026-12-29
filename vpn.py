@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261225.2"
+TOOL_VERSION = "20261229"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -507,6 +507,88 @@ class ScreenLocked(StepFailed):
     """Ivanti can't be operated while Windows is locked."""
 
 
+_DISPLAY = {"on": None, "started": False}
+
+
+def start_display_watch():
+    """Ask Windows to tell us when the display turns off / on (lid closed, screen timeout).
+    With the display off Windows pauses Ivanti's New-UX window, so nothing can be pressed."""
+    if os.name != "nt" or _DISPLAY["started"]:
+        return
+    _DISPLAY["started"] = True
+
+    def run():
+        try:
+            u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+            LRESULT = ctypes.c_ssize_t
+            WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+            u32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            u32.DefWindowProcW.restype = LRESULT
+            u32.CreateWindowExW.restype = wintypes.HWND
+            u32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+            u32.RegisterPowerSettingNotification.restype = wintypes.HANDLE
+            u32.RegisterPowerSettingNotification.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+
+            class GUIDs(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16),
+                            ("d", ctypes.c_ubyte * 8)]
+
+            class PBS(ctypes.Structure):                 # POWERBROADCAST_SETTING
+                _fields_ = [("PowerSetting", GUIDs), ("DataLength", wintypes.DWORD), ("Data", ctypes.c_ubyte * 4)]
+
+            # GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}
+            disp = GUIDs(0x6FE69556, 0x704A, 0x47A0, (ctypes.c_ubyte * 8)(0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47))
+
+            def proc(h, msg, wp, lp):
+                if msg == 0x218 and wp == 0x8013:          # WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE
+                    p = ctypes.cast(lp, ctypes.POINTER(PBS)).contents
+                    if bytes(p.PowerSetting) == bytes(disp):
+                        on = p.Data[0] != 0                 # 0 off, 1 on, 2 dimmed
+                        if on != _DISPLAY["on"]:
+                            log(f"display {'on' if on else 'off'}")
+                        _DISPLAY["on"] = on
+                    return 1
+                return u32.DefWindowProcW(h, msg, wp, lp)
+
+            cb = WNDPROC(proc)
+            _DISPLAY["cb"] = cb                              # keep it alive
+
+            class WNDCLASS(ctypes.Structure):
+                _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                            ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE),
+                            ("hIcon", wintypes.HANDLE), ("hCursor", wintypes.HANDLE),
+                            ("hbrBackground", wintypes.HANDLE), ("lpszMenuName", wintypes.LPCWSTR),
+                            ("lpszClassName", wintypes.LPCWSTR)]
+            k32.GetModuleHandleW.restype = wintypes.HINSTANCE
+            hinst = k32.GetModuleHandleW(None)
+            wc = WNDCLASS(0, cb, 0, 0, hinst, None, None, None, None, "VPNToolDisplayWatch")
+            u32.RegisterClassW(ctypes.byref(wc))
+            hwnd = u32.CreateWindowExW(0, "VPNToolDisplayWatch", "", 0, 0, 0, 0, 0,
+                                       wintypes.HWND(-3), None, hinst, None)   # HWND_MESSAGE
+            if not hwnd or not u32.RegisterPowerSettingNotification(hwnd, ctypes.byref(disp), 0):
+                log("display watch: not available")
+                return
+            m = wintypes.MSG()
+            while u32.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
+                u32.TranslateMessage(ctypes.byref(m))
+                u32.DispatchMessageW(ctypes.byref(m))
+        except Exception as e:
+            log(f"display watch: {e}")
+    threading.Thread(target=run, daemon=True, name="display-watch").start()
+
+
+def screen_unavailable() -> str:
+    """Why Ivanti's window can't be operated right now: 'locked', 'off' (display off /
+    lid closed) or '' when it's fine."""
+    if screen_locked():
+        return "locked"
+    if _DISPLAY["on"] is False:
+        return "off"
+    return ""
+
+
 def screen_locked() -> bool:
     """True while Windows is locked (the input desktop isn't the normal 'Default' one).
     Ivanti's window can't be read or pressed then, so reconnecting has to wait."""
@@ -818,6 +900,7 @@ def watch_loop(nif):
     Returns True when you stopped it (Esc), False when it gave up."""
     global WATCHING
     WATCHING = True
+    start_display_watch()
     say(f"Watching the VPN · checks every {WATCH_INTERVAL}s", WHITE, ACCENT)
     if not DASH:
         out()
@@ -912,20 +995,23 @@ def watch_loop(nif):
                         offline, down_since = True, time.time()
                     state = f"waiting · {why}"
                     continue                      # not a failed attempt: nothing was tried
-                # ---- screen locked: Ivanti can't be operated - wait for you to unlock
-                if screen_locked():
+                # ---- screen locked or off (lid closed): Ivanti can't be operated - wait
+                why_not = screen_unavailable()
+                if why_not:
                     if not locked_wait:
                         if not fails:
                             down_since = time.time()
-                        event("VPN dropped while the screen is locked - reconnecting when you unlock")
+                        event(f"VPN dropped while the screen is {why_not} - reconnecting when "
+                              + ("you unlock" if why_not == "locked" else "the screen is back on"))
                         locked_wait = True
-                    state = "waiting · screen locked"
+                    state = f"waiting · screen {why_not}"
                     if DASH:
-                        DASH.set_row("VPN", YELLOW, "down · waiting for you to unlock")
+                        DASH.set_row("VPN", YELLOW, "down · waiting for " +
+                                     ("you to unlock" if why_not == "locked" else "the screen (lid closed?)"))
                     next_check = time.time() + 2          # notice the unlock quickly
                     continue                               # nothing tried: not a failure
                 if locked_wait:
-                    event("Unlocked - reconnecting", GREEN)
+                    event("Screen is back - reconnecting", GREEN)
                     locked_wait = False
                 elif offline:
                     event("Network is back - reconnecting", GREEN)
@@ -973,11 +1059,12 @@ def watch_loop(nif):
                     continue
 
                 # ---- locked in the middle of reconnecting: not a failure, wait for unlock
-                if STATS.get("locked_abort") or screen_locked():
+                if STATS.get("locked_abort") or screen_unavailable():
                     if STATS["tokens_sent"] > tokens_before:
                         token_fails.append(time.time())   # a code was used: still counts for safety
-                    event("Screen locked while reconnecting - trying again when you unlock")
-                    locked_wait, state = True, "waiting · screen locked"
+                    why_not = screen_unavailable() or "locked"
+                    event(f"Screen {why_not} while reconnecting - trying again when it's back")
+                    locked_wait, state = True, f"waiting · screen {why_not}"
                     next_check = time.time() + 2
                     continue
 
@@ -2140,8 +2227,8 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
     while time.time() < end:
         if esc_pressed():
             raise KeyboardInterrupt
-        if WATCHING and screen_locked():
-            raise ScreenLocked("the screen is locked - Ivanti can't be operated")
+        if WATCHING and screen_unavailable():
+            raise ScreenLocked(f"the screen is {screen_unavailable()} - Ivanti can't be operated")
         adapter = tunnel_adapter()
         if adapter:
             return adapter              # New-UX stays as it is: minimized it gets suspended
@@ -2373,8 +2460,8 @@ def _connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
     while time.time() < end:
         if esc_pressed():
             raise KeyboardInterrupt
-        if WATCHING and screen_locked():
-            raise ScreenLocked("the screen is locked - Ivanti can't be operated")
+        if WATCHING and screen_unavailable():
+            raise ScreenLocked(f"the screen is {screen_unavailable()} - Ivanti can't be operated")
         adapter = tunnel_adapter()
         if adapter:
             return adapter
