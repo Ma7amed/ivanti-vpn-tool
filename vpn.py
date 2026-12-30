@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261230"
+TOOL_VERSION = "20261230.2"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2217,6 +2217,38 @@ def _click_if_visible(ctl, hwnd):
         u32.SetCursorPos(pos.x, pos.y)
 
 
+def _space_key(w, hwnd):
+    """Press Space on a New-UX control with a message sent to Ivanti only. Only if that control
+    itself has the focus: on another one, Space could mean Disconnect."""
+    el = w.element_info.element
+    if not el.CurrentHasKeyboardFocus:
+        el.SetFocus()
+        time.sleep(0.1)
+        if not el.CurrentHasKeyboardFocus:
+            raise RuntimeError("no focus")
+    u32 = ctypes.windll.user32
+    u32.FindWindowExW.argtypes, u32.FindWindowExW.restype = \
+        [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], wintypes.HWND
+    u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    core = u32.FindWindowExW(hwnd, None, "Windows.UI.Core.CoreWindow", None)
+    if not core:
+        raise RuntimeError("no inner window")
+    u32.PostMessageW(core, 0x100, 0x20, 0x00390001)              # WM_KEYDOWN / UP
+    u32.PostMessageW(core, 0x101, 0x20, 0xC0390001 - (1 << 32))
+
+
+def idle_seconds() -> float:
+    """How long you haven't touched mouse or keyboard."""
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    try:
+        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
+        return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000
+    except Exception:
+        return 999.0
+
+
 def act(ctl, how, hwnd=0) -> bool:
     """Operate a control in one specific way. True = accepted (not: that it did something)."""
     try:
@@ -2230,6 +2262,8 @@ def act(ctl, how, hwnd=0) -> bool:
         elif how == "default action":
             from pywinauto.uia_defines import get_elem_interface
             get_elem_interface(w.element_info.element, "LegacyIAccessible").DoDefaultAction()
+        elif how == "space key":
+            _space_key(w, hwnd)
         else:
             _click_if_visible(ctl, hwnd)
         return True
@@ -2238,19 +2272,23 @@ def act(ctl, how, hwnd=0) -> bool:
         return False
 
 
-UNFOLD_WAYS = ("invoke", "expand", "toggle", "default action")
-_UNFOLD = {}                                   # section -> the way that worked
+WAYS = ("invoke", "expand", "toggle", "default action", "space key")
+_WAY = {}                                      # control -> the way that worked
 
 
-def nx_unfold(hwnd, name, opened, mouse=False):
-    """Open the section `name` and check that it really opened - Ivanti accepts some kinds of
-    press without doing anything. Returns the new snapshot, or None."""
-    best = _UNFOLD.get(name) or (load_settings().get("unfold") or {}).get(name)
-    for how in sorted(UNFOLD_WAYS + (("click",) if mouse else ()), key=lambda w: w != best):
-        ctl, until = s_find(snapshot(hwnd), "Button", name), time.time() + 1.5
+def best_way(name):
+    return _WAY.get(name) or (load_settings().get("ways") or {}).get(name)
+
+
+def nx_operate(hwnd, name, find, opened, mouse=False):
+    """Press a New-UX control and check that it did something - Ivanti accepts some kinds of
+    press without reacting. Remembers what worked. Returns the new snapshot, or None."""
+    best = best_way(name)
+    for how in sorted(WAYS + (("click",) if mouse else ()), key=lambda w: w != best):
+        ctl, until = find(snapshot(hwnd)), time.time() + 1.5
         while not ctl and time.time() < until:               # the panel is still moving
             time.sleep(0.25)
-            ctl = s_find(snapshot(hwnd), "Button", name)
+            ctl = find(snapshot(hwnd))
         if not ctl:
             log(f"'{name}' isn't there")
             return None
@@ -2263,11 +2301,16 @@ def nx_unfold(hwnd, name, opened, mouse=False):
             if opened([c.name for c in snap if c.ctype == "Text"]):
                 log(f"opened '{name}' ({how})")
                 if how != best:                              # start with this one next time
-                    _UNFOLD[name] = how
-                    save_settings(unfold={**(load_settings().get("unfold") or {}), name: how})
+                    _WAY[name] = how
+                    save_settings(ways={**(load_settings().get("ways") or {}), name: how})
                 return snap
         log(f"'{name}': {how} was accepted but nothing opened")
     return None
+
+
+def nx_unfold(hwnd, name, opened, mouse=False):
+    """Open the section `name` of the details panel."""
+    return nx_operate(hwnd, name, lambda snap: s_find(snap, "Button", name), opened, mouse)
 
 
 # ---- finding Ivanti's windows directly (no desktop-wide scan)
@@ -2417,13 +2460,9 @@ def nx_open_details(hwnd, profile, names, step) -> bool:
                  and l <= (c.rect[0] + c.rect[2]) // 2 <= r and t <= c.center_y() <= b), None)
     if not press(menu):
         return False
-    for _ in range(15):                                     # wait for the menu (max ~1.5 s)
-        time.sleep(0.1)
-        item = next((c for c in snapshot(hwnd) if c.name == "Connection Details"
-                     and c.ctype in ("Custom", "MenuItem")), None)
-        if item:
-            return press(item)
-    return False
+    return nx_operate(hwnd, "Connection Details", lambda snap: next(
+        (c for c in snap if c.name == "Connection Details" and c.ctype in ("Custom", "MenuItem")), None),
+        lambda texts: "Name" in texts or "Session time remaining" in texts, mouse=True) is not None
 
 
 def nx_fill_token(hwnd, box, code, step) -> bool:
@@ -2769,13 +2808,21 @@ def nx_read_session(hwnd, profile, names, mouse=False, timeout=15):
     return found
 
 
+class Busy(Exception):
+    """Reading needs a click, and you're using the mouse or keyboard."""
+
+
 def read_session(profile, names):
-    """(seconds left, seconds used) of the running session, or None. Never starts Ivanti."""
+    """(seconds left, seconds used) of the running session, or None. Never starts Ivanti.
+    Raises Busy if it needs the mouse while you're using the laptop."""
     if os.name != "nt" or not profile or screen_unavailable():
         return None
     guard = None
     try:
         _iuia()
+        if "click" in (best_way("Advanced Details"), best_way("Connection Details")) and idle_seconds() < 2 \
+                and ctypes.windll.user32.FindWindowW("ApplicationFrameWindow", MAIN_TITLE):
+            raise Busy                                   # before touching (or restoring) the window
         hwnd = find_newux_hwnd()
         if hwnd and _user_can_see(hwnd):
             guard = FocusGuard(_Quiet()) if FOCUS_GUARD else None
@@ -2785,6 +2832,8 @@ def read_session(profile, names):
             guard = FocusGuard(_Quiet()) if FOCUS_GUARD else None
             found = classic_open_and_read(profile)
         return found
+    except Busy:
+        raise
     except Exception as e:
         log(f"couldn't read the session time: {type(e).__name__}: {e}")
         return None
@@ -3002,6 +3051,7 @@ class SessionTimer:
         self.profile = saved if saved in self.names else self.names[0] if len(self.names) == 1 else None
         self.start = self.limit = None
         self.approx = False                              # start remembered, not confirmed by Ivanti
+        self.waiting = False                             # to be read when you're not using the mouse
         self.warned, self.reads, self.next_read = False, 0, 0.0
 
     def connected(self, start=None):
@@ -3028,6 +3078,10 @@ class SessionTimer:
                         "row": "Watch"}
         try:
             self._learned(read_session(self.profile, self.names))
+        except Busy:                                     # quietly again at the next check
+            self.reads, self.next_read, self.waiting = self.reads - 1, 0.0, True
+        else:
+            self.waiting = False
         finally:
             if DASH:
                 DASH.act = None
@@ -3048,7 +3102,7 @@ class SessionTimer:
         left = self.left()
         if left is not None and left < -120:             # outlived it: extended, or a new session
             self.start, self.limit, self.reads, self.next_read = None, None, 0, 0.0
-        if self.ends() is None and self.profile:
+        if (self.ends() is None or self.waiting) and self.profile:
             if self.reads < 2 and time.time() >= self.next_read and not screen_unavailable():
                 self.read()
             elif os.name == "nt":

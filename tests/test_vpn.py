@@ -101,7 +101,7 @@ class FakeIvanti:
             self.goto(moves[ctl.name])
         return True
 
-    works = ("invoke", "expand", "toggle", "default action", "click")
+    works = vpn.WAYS + ("click",)
 
     def act(self, ctl, how, hwnd=0):
         """Like Ivanti: accepts every kind of press, but only some have an effect."""
@@ -137,7 +137,8 @@ class LoginTest(unittest.TestCase):
         patches = dict(time=clock, snapshot=iv.snapshot, press=iv.press, act=iv.act, tunnel_adapter=iv.adapter,
                        nx_fill_token=iv.fill, start_pulse=iv.restart, find_newux_hwnd=lambda: 1,
                        esc_pressed=lambda: False, fresh_code=lambda *a: next(codes),
-                       screen_unavailable=lambda: "", STATS={"tokens_sent": 0}, WATCHING=False, GUARD=None)
+                       screen_unavailable=lambda: "", STATS={"tokens_sent": 0}, WATCHING=False, GUARD=None,
+                       _WAY={}, load_settings=dict, save_settings=lambda **k: None)
         patches.update(settings)
         vpn.nx_open_details.missing_since = 0
         with mock.patch.multiple(vpn, **patches):
@@ -376,14 +377,14 @@ class SessionTest(unittest.TestCase):
         iv.works = works
         vpn.nx_open_details.missing_since = 0
         self.prefs = {} if prefs is None else prefs
-        with mock.patch.multiple(vpn, time=clock, snapshot=iv.snapshot, press=iv.press, act=iv.act, _UNFOLD={},
+        with mock.patch.multiple(vpn, time=clock, snapshot=iv.snapshot, press=iv.press, act=iv.act, _WAY={},
                                  load_settings=lambda: self.prefs, save_settings=lambda **k: self.prefs.update(k)):
             return vpn.nx_read_session(1, profile, ["Office", "Test"], mouse=mouse), iv.pressed
 
     OPEN_CLOSE = [("nx_connected", {"Advanced Details": 1}), ("nx_connected_advanced", {"Connection Information": 0})]
 
     def test_a_press_that_does_nothing_is_noticed(self):
-        for way in ("expand", "toggle", "default action"):       # real case: invoke is accepted, nothing opens
+        for way in vpn.WAYS[1:]:       # real case: invoke is accepted, nothing opens
             found, _ = self.read(self.OPEN_CLOSE, works=(way,))
             self.assertEqual(sum(found), self.H8, way)
             self.assertEqual(self.iv.tried[-1], way)              # and it went straight to what works
@@ -392,7 +393,7 @@ class SessionTest(unittest.TestCase):
         self.assertIsNone(self.read(self.OPEN_CLOSE, works=("click",))[0])
         self.assertNotIn("click", self.iv.tried)
         self.assertEqual(sum(self.read(self.OPEN_CLOSE, works=("click",), mouse=True)[0]), self.H8)
-        self.assertEqual(self.iv.tried.index("click"), 4)
+        self.assertEqual(self.iv.tried.index("click"), len(vpn.WAYS))
 
     def test_goes_straight_to_what_worked_last_time(self):
         self.read(self.OPEN_CLOSE, works=("click",), mouse=True)
@@ -407,6 +408,14 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.asked, 1)                          # someone else's login: ask once
         self.watch(hours=1)
         self.assertEqual(self.asked, 1)                          # limit unknown: ask once
+
+    def test_waits_with_the_mouse_until_you_are_idle(self):
+        now = Clock().now
+        self.watch(hours=1, start_now=False, busy=30, settings={
+            "session_limits": {"Office": self.H8}, "last_login": {"profile": "Office", "at": now - 3600}})
+        self.assertEqual(self.asked, 31)                         # kept trying, then stopped asking
+        self.assertTrue(any("session ends ~" in r for r in self.rows))   # remembered time meanwhile
+        self.assertNotIn("~", self.rows[-2])
 
     def test_a_longer_session_than_expected_is_noticed(self):
         self.watch(hours=3, settings={"session_limits": {"Office": 3600}})
@@ -431,7 +440,7 @@ class SessionTest(unittest.TestCase):
         self.assertNotIn("Advanced Details", pressed)
 
     # ---- the real watch loop on a simulated clock
-    def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None):
+    def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0):
         clock = Clock()
         self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
@@ -459,6 +468,8 @@ class SessionTest(unittest.TestCase):
 
         def read(profile, names):
             self.asked += 1
+            if self.asked <= busy:
+                raise vpn.Busy
             used = clock.now - vpnstate["since"]
             return (limit - used, used) if readable else None
 
