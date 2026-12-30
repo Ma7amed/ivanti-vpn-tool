@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261230.3"
+TOOL_VERSION = "20261230.4"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -1134,7 +1134,8 @@ def watch_loop(nif):
                     if fails:
                         event(f"reconnect attempt {fails + 1}/{WATCH_MAX_FAILS}")
                     elif not renewing:
-                        event(f"session limit reached ({fmt_dur(ses.limit)}) - reconnecting" if ended
+                        event("session limit reached" + (f" ({fmt_dur(ses.limit)})" if ses.limit else "") +
+                              " - reconnecting" if ended
                               else "VPN dropped - reconnecting")
                     renewing = False
                 state = "reconnecting"
@@ -1224,7 +1225,9 @@ def watch_loop(nif):
                 if STATS.get("suspended"):
                     STATS["suspended"] = False
                     event("Resumed", GREEN)
-                ses.connected()                           # same session or a new one? ask Ivanti
+                    ses.resumed()
+                else:
+                    ses.connected()                       # same session or a new one? ask Ivanti
             ses.tick()
             if ses.left() is not None and 0 < ses.left() < warn and not ses.warned:
                 ses.warned = True
@@ -3074,32 +3077,47 @@ def disconnect_ivanti(profile, names, timeout=20) -> bool:
 
 
 class SessionTimer:
-    """Knows when the server will end the running session (watch mode)."""
+    """Knows when the server will end the running session (watch mode).
+
+    Ivanti's 'Session time remaining' is always right. Its 'Session duration' is not: it starts
+    again at zero after Suspend / Resume. So the end comes from the time remaining only, and the
+    limit (needed to know the end of our next login without asking) is measured from our own login.
+    """
 
     def __init__(self):
         self.names = [n for n, _ in ivanti_profiles()]
         saved = load_settings().get("profile")
         self.profile = saved if saved in self.names else self.names[0] if len(self.names) == 1 else None
-        self.start = self.limit = None
-        self.approx = False                              # start remembered, not confirmed by Ivanti
+        self.end = None                                  # when the server ends this session
+        self.login = None                                # when it began, if we logged in ourselves
+        self.limit = None                                # its full length, if that's certain
+        self.approx = False                              # end remembered, not confirmed by Ivanti
         self.waiting = False                             # to be read when you're not using the mouse
         self.warned, self.reads, self.next_read = False, 0, 0.0
 
-    def connected(self, start=None):
-        """A session is up. `start`: when it began, if we logged in ourselves."""
-        self.start, self.warned, self.reads, self.next_read, self.approx = start, False, 0, 0.0, False
-        self.limit = (load_settings().get("session_limits") or {}).get(self.profile)
-        if start:
-            self._remember()
-        if not self.ends():                              # our own login + known limit: nothing to ask
-            self.read()
-        if self.start is None and self.limit:            # the login we remember, if it can still be running
-            last = load_settings().get("last_login") or {}
-            if last.get("profile") == self.profile and 0 <= time.time() - last.get("at", 0) < self.limit:
-                self.start, self.approx = last["at"], True
+    def connected(self, login=None):
+        """A session is up. `login`: when it began, if we logged in ourselves."""
+        self.end, self.login, self.approx, self.waiting = None, login, False, False
+        self.warned, self.reads, self.next_read = False, 0, 0.0
+        self.limit = (load_settings().get("server_limits") or {}).get(self.profile)
+        if login and self.limit:                         # nothing to ask
+            self._set_end(login + self.limit)
+            return
+        self.read()
+        if not self.end:                                 # the end we remember, if it's still to come
+            last = load_settings().get("session_end") or {}
+            if last.get("profile") == self.profile and last.get("at", 0) > time.time() and not login:
+                self.end, self.approx = last["at"], True
 
-    def _remember(self):
-        save_settings(last_login={"profile": self.profile, "at": self.start})
+    def resumed(self):
+        """Back after Suspend: the same session, and the server's clock kept running."""
+        self.login = None                                # don't measure the limit across a pause
+        if not self.end or self.end < time.time():
+            self.connected()
+
+    def _set_end(self, at):
+        self.end, self.approx = at, False
+        save_settings(session_end={"profile": self.profile, "at": at})
 
     def read(self):
         """Ask Ivanti. What it says always wins over what we remembered."""
@@ -3122,36 +3140,35 @@ class SessionTimer:
     def _learned(self, found):
         if not found:
             return
-        left, used = found
-        self.start, self.approx, limit = time.time() - used, False, left + used
-        self._remember()
-        if self.limit is None or abs(limit - self.limit) > 5:
-            log(f"session limit: {fmt_dur(limit)}")
-            save_settings(session_limits={**(load_settings().get("session_limits") or {}), self.profile: limit})
-        self.limit = limit
+        left, _ = found
+        self._set_end(time.time() + left)
+        log(f"session time: {fmt_dur(left)} left")
+        if self.login:                                   # ours from the start: now the limit is certain
+            limit = round((self.end - self.login) / 60) * 60
+            if limit != self.limit:
+                log(f"session limit: {fmt_dur(limit)}")
+                save_settings(server_limits={**(load_settings().get("server_limits") or {}), self.profile: limit})
+            self.limit = limit
 
     def tick(self):
         """While connected, every check: fill in what's missing."""
         left = self.left()
-        if left is not None and left < -120:             # outlived it: extended, or a new session
-            self.start, self.limit, self.reads, self.next_read = None, None, 0, 0.0
-        if (self.ends() is None or self.waiting) and self.profile:
+        if left is not None and left < -120:             # outlived it: extended, or the limit changed
+            self.end, self.limit, self.reads, self.next_read = None, None, 0, 0.0
+        if (self.end is None or self.waiting) and self.profile:
             if self.reads < 2 and time.time() >= self.next_read and not screen_unavailable():
                 self.read()
             elif os.name == "nt":
                 with contextlib.suppress(Exception):     # Classic: you opened its details window
                     self._learned(classic_read_session(self.profile))
 
-    def ends(self):
-        return self.start + self.limit if self.start and self.limit else None
-
     def left(self):
-        return self.ends() - time.time() if self.ends() else None
+        return self.end - time.time() if self.end else None
 
     def text(self):
-        if not self.ends():
+        if not self.end:
             return ""
-        return f" · session ends {'~' if self.approx else ''}{time.strftime('%H:%M', time.localtime(self.ends()))}"
+        return f" · session ends {'~' if self.approx else ''}{time.strftime('%H:%M', time.localtime(self.end))}"
 
 
 def connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:

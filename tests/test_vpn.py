@@ -416,7 +416,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(sum(self.read(self.OPEN_CLOSE, works=("expand",), mouse=True, prefs=prefs)[0]), self.H8)
 
     def test_asks_ivanti_only_when_needed(self):
-        known = {"session_limits": {"Office": self.H8}}
+        known = {"server_limits": {"Office": self.H8}}
         self.watch(hours=1, settings=dict(known))
         self.assertEqual(self.asked, 0)                          # our own login, limit known
         self.watch(hours=1, settings=dict(known), start_now=False)
@@ -427,14 +427,14 @@ class SessionTest(unittest.TestCase):
     def test_waits_with_the_mouse_until_you_are_idle(self):
         now = Clock().now
         self.watch(hours=1, start_now=False, busy=30, settings={
-            "session_limits": {"Office": self.H8}, "last_login": {"profile": "Office", "at": now - 3600}})
+            "server_limits": {"Office": self.H8}, "session_end": {"profile": "Office", "at": now + 3600}})
         self.assertEqual(self.asked, 31)                         # kept trying, then stopped asking
         self.assertTrue(any("session ends ~" in r for r in self.rows))   # remembered time meanwhile
         self.assertNotIn("~", self.rows[-2])
 
     def test_a_longer_session_than_expected_is_noticed(self):
-        self.watch(hours=3, settings={"session_limits": {"Office": 3600}})
-        self.assertEqual(self.settings["session_limits"]["Office"], self.H8)
+        self.watch(hours=3, settings={"server_limits": {"Office": 3600}})
+        self.assertEqual(self.settings["server_limits"]["Office"], self.H8)
 
     def test_reads_and_folds_the_details_away_again(self):
         found, pressed = self.read([("nx_connected", {"Advanced Details": 1}),
@@ -455,7 +455,8 @@ class SessionTest(unittest.TestCase):
         self.assertNotIn("Advanced Details", pressed)
 
     # ---- the real watch loop on a simulated clock
-    def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0):
+    def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0,
+              suspend=None):
         clock = Clock()
         self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
@@ -466,9 +467,15 @@ class SessionTest(unittest.TestCase):
             since = vpnstate["since"]
             if since and clock.now - since >= limit:
                 vpnstate["since"] = None                      # the server ends the session
-            return "Juniper Networks Virtual Adapter" if vpnstate["since"] else None
+            return "Juniper Networks Virtual Adapter" if vpnstate["since"] and not suspended() else None
+
+        def suspended():
+            return bool(suspend) and suspend[0] <= clock.now - t0 < suspend[1]
 
         def step_vpn(**kw):
+            if suspended():
+                vpn.STATS["suspended"] = True
+                return False
             clock.sleep(20)
             vpnstate["since"] = clock.now
             vpnstate["logins"].append(clock.now - t0)
@@ -485,8 +492,9 @@ class SessionTest(unittest.TestCase):
             self.asked += 1
             if self.asked <= busy:
                 raise vpn.Busy
-            used = clock.now - vpnstate["since"]
-            return (limit - used, used) if readable else None
+            left = limit - (clock.now - vpnstate["since"])
+            counted_from = max(vpnstate["since"], t0 + suspend[1] if suspend else 0)
+            return (left, clock.now - counted_from) if readable else None     # as Ivanti does it
 
         class Screen:
             flash, act, idle = None, None, ""
@@ -520,13 +528,50 @@ class SessionTest(unittest.TestCase):
 
     def test_a_whole_night(self):
         texts = self.watch()
-        self.assertEqual(self.settings["session_limits"], {"Office": self.H8})
+        self.assertEqual(self.settings["server_limits"], {"Office": self.H8})
         warned = [t for t, x in self.events if "ends this session" in x]
         self.assertEqual(len(warned), 1)
         self.assertAlmostEqual(warned[0], self.H8 - 600, delta=15)
         self.assertIn("session limit reached (8h 00m) - reconnecting", texts)
         self.assertNotIn("VPN dropped - reconnecting", texts)
         self.assertEqual(len(self.vpnstate["logins"]), 1)
+
+    def session_ends(self, row):
+        """'session ends 04:50' in a Watch row -> seconds after the start of the test."""
+        t0 = time.localtime(Clock().now)
+        h, m = map(int, re.search(r"session ends ~?(\d\d):(\d\d)", row).groups())
+        return ((h * 60 + m) - (t0.tm_hour * 60 + t0.tm_min)) % 1440 * 60
+
+    def only_true_ends(self):
+        """At no moment was another end shown, and there was one warning, 10 minutes before the real end."""
+        for row in self.rows:
+            if "session ends" in row:
+                end = self.session_ends(row)
+                self.assertLess(min(abs(end - self.H8), abs(end - 2 * self.H8)), 121, row)
+        warned = [t for t, x in self.events if "ends this session" in x]
+        self.assertEqual(len(warned), 1, self.events)
+        self.assertAlmostEqual(warned[0], self.H8 - 600, delta=30)
+
+    def test_suspend_and_resume_does_not_shorten_anything(self):
+        """30 Dec: suspended after 6 h, then 'limit 1h 37m' was used for the next login as well."""
+        for own_login in (True, False):
+            with self.subTest(own_login=own_login):
+                texts = self.watch(hours=10, start_now=own_login, suspend=(6 * 3600, 6 * 3600 + 210))
+                self.assertIn("Resumed", texts)
+                self.assertEqual(len(self.vpnstate["logins"]), 1)            # at 8 h, not before
+                self.assertAlmostEqual(self.session_ends(self.rows[-2]), 2 * self.H8, delta=120)
+                self.assertEqual(self.settings["server_limits"], {"Office": self.H8})
+                self.only_true_ends()
+
+    def test_tool_started_after_a_resume(self):
+        """The hard case: nobody saw the login or the suspend, only the misleading duration."""
+        self.watch(hours=10, start_now=False, suspend=(-600, -300))
+        self.assertAlmostEqual(self.session_ends(self.rows[-2]), 2 * self.H8, delta=120)
+        self.only_true_ends()
+
+    def test_a_wrong_limit_from_an_earlier_version_is_ignored(self):
+        self.watch(hours=1, settings={"session_limits": {"Office": 5860}})
+        self.assertAlmostEqual(self.session_ends(self.rows[-2]), self.H8, delta=60)
 
     def test_c_twice_gives_a_full_new_session(self):
         texts = self.watch(keys=[(7200, "c"), (7202, "c")], hours=9.5)
@@ -550,10 +595,10 @@ class SessionTest(unittest.TestCase):
 
     def test_restarting_the_tool_keeps_the_session_end(self):
         now = Clock().now
-        saved = {"session_limits": {"Office": self.H8}, "last_login": {"profile": "Office", "at": now - 3600}}
+        saved = {"server_limits": {"Office": self.H8}, "session_end": {"profile": "Office", "at": now + 7000}}
         self.watch(readable=False, start_now=False, hours=1, settings=saved)
-        self.assertIn("session ends ~" + time.strftime("%H:%M", time.localtime(now - 3600 + self.H8)), self.rows[-2])
-        saved["last_login"]["profile"] = "Test"                   # another connection's login says nothing
+        self.assertIn("session ends ~" + time.strftime("%H:%M", time.localtime(now + 7000)), self.rows[-2])
+        saved["session_end"]["profile"] = "Test"                   # another connection's login says nothing
         self.watch(readable=False, start_now=False, hours=1, settings=saved)
         self.assertFalse(any("session ends" in r for r in self.rows))
 
