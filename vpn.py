@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.11"
+TOOL_VERSION = "20261229.12"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2239,16 +2239,22 @@ def act(ctl, how, hwnd=0) -> bool:
 
 
 UNFOLD_WAYS = ("invoke", "expand", "toggle", "default action")
-_UNFOLD = {"how": None}
+_UNFOLD = {}                                   # section -> the way that worked
 
 
 def nx_unfold(hwnd, name, opened, mouse=False):
     """Open the section `name` and check that it really opened - Ivanti accepts some kinds of
     press without doing anything. Returns the new snapshot, or None."""
-    ways = sorted(UNFOLD_WAYS + (("click",) if mouse else ()), key=lambda w: w != _UNFOLD["how"])
-    for how in ways:
-        ctl = s_find(snapshot(hwnd), "Button", name)
-        if not ctl or not act(ctl, how, hwnd):
+    best = _UNFOLD.get(name) or (load_settings().get("unfold") or {}).get(name)
+    for how in sorted(UNFOLD_WAYS + (("click",) if mouse else ()), key=lambda w: w != best):
+        ctl, until = s_find(snapshot(hwnd), "Button", name), time.time() + 1.5
+        while not ctl and time.time() < until:               # the panel is still moving
+            time.sleep(0.25)
+            ctl = s_find(snapshot(hwnd), "Button", name)
+        if not ctl:
+            log(f"'{name}' isn't there")
+            return None
+        if not act(ctl, how, hwnd):
             continue
         until = time.time() + 1.5
         while time.time() < until:
@@ -2256,7 +2262,9 @@ def nx_unfold(hwnd, name, opened, mouse=False):
             snap = snapshot(hwnd)
             if opened([c.name for c in snap if c.ctype == "Text"]):
                 log(f"opened '{name}' ({how})")
-                _UNFOLD["how"] = how
+                if how != best:                              # start with this one next time
+                    _UNFOLD[name] = how
+                    save_settings(unfold={**(load_settings().get("unfold") or {}), name: how})
                 return snap
         log(f"'{name}': {how} was accepted but nothing opened")
     return None
@@ -2761,9 +2769,8 @@ def nx_read_session(hwnd, profile, names, mouse=False, timeout=15):
     return found
 
 
-def read_session(profile, names, known=False):
-    """(seconds left, seconds used) of the running session, or None. Never starts Ivanti.
-    `known`: the limit is already known, so don't use the mouse or a menu for it."""
+def read_session(profile, names):
+    """(seconds left, seconds used) of the running session, or None. Never starts Ivanti."""
     if os.name != "nt" or not profile or screen_unavailable():
         return None
     guard = None
@@ -2772,9 +2779,9 @@ def read_session(profile, names, known=False):
         hwnd = find_newux_hwnd()
         if hwnd and _user_can_see(hwnd):
             guard = FocusGuard(_Quiet()) if FOCUS_GUARD else None
-            return nx_read_session(hwnd, profile, names, mouse=not known)
+            return nx_read_session(hwnd, profile, names, mouse=True)
         found = classic_read_session(profile)
-        if not found and not known:
+        if not found:
             guard = FocusGuard(_Quiet()) if FOCUS_GUARD else None
             found = classic_open_and_read(profile)
         return found
@@ -2954,7 +2961,8 @@ class SessionTimer:
         self.limit = (load_settings().get("session_limits") or {}).get(self.profile)
         if start:
             self._remember()
-        self.read()
+        if not self.ends():                              # our own login + known limit: nothing to ask
+            self.read()
         if self.start is None and self.limit:            # the login we remember, if it can still be running
             last = load_settings().get("last_login") or {}
             if last.get("profile") == self.profile and 0 <= time.time() - last.get("at", 0) < self.limit:
@@ -2970,7 +2978,7 @@ class SessionTimer:
             DASH.act = {"verb": "Reading", "detail": "reading the session time", "t0": time.perf_counter(),
                         "row": "Watch"}
         try:
-            self._learned(read_session(self.profile, self.names, known=bool(self.limit)))
+            self._learned(read_session(self.profile, self.names))
         finally:
             if DASH:
                 DASH.act = None
@@ -2990,7 +2998,7 @@ class SessionTimer:
         """While connected, every check: fill in what's missing."""
         left = self.left()
         if left is not None and left < -120:             # outlived it: extended, or a new session
-            self.start, self.reads, self.next_read = None, 0, 0.0
+            self.start, self.limit, self.reads, self.next_read = None, None, 0, 0.0
         if self.ends() is None and self.profile:
             if self.reads < 2 and time.time() >= self.next_read and not screen_unavailable():
                 self.read()

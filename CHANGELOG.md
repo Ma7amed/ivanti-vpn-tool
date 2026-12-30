@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261229.12] - 2026-12-29
+- Session end: if the VPN was already connected, Ivanti is asked once at start (New UI and Classic), so a reconnect by hand no longer leaves a wrong time. After its own logins the tool knows the time and doesn't touch Ivanti
+- Remembers which way of opening Advanced Details works, so reading takes about a second
+
 ## [20261229.11] - 2026-12-29
 - Fixed: the session end wasn't shown because Ivanti ignored the press on Advanced Details. The tool now checks that it really opened and tries other ways if not
 - Classic UI: reads the session time by itself through File > Connections > Advanced Connection Details

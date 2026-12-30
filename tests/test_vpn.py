@@ -308,13 +308,14 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(sum(vpn.s_session(load_page(page))), self.H8, page)
         self.assertIsNone(vpn.s_session(load_page("nx_connected")))
 
-    def read(self, script, profile="Office", works=FakeIvanti.works, mouse=False):
+    def read(self, script, profile="Office", works=FakeIvanti.works, mouse=False, prefs=None):
         clock = Clock()
         self.iv = iv = FakeIvanti(script, clock)
         iv.works = works
         vpn.nx_open_details.missing_since = 0
-        with mock.patch.multiple(vpn, time=clock, snapshot=iv.snapshot, press=iv.press, act=iv.act,
-                                 _UNFOLD={"how": None}):
+        self.prefs = {} if prefs is None else prefs
+        with mock.patch.multiple(vpn, time=clock, snapshot=iv.snapshot, press=iv.press, act=iv.act, _UNFOLD={},
+                                 load_settings=lambda: self.prefs, save_settings=lambda **k: self.prefs.update(k)):
             return vpn.nx_read_session(1, profile, ["Office", "Test"], mouse=mouse), iv.pressed
 
     OPEN_CLOSE = [("nx_connected", {"Advanced Details": 1}), ("nx_connected_advanced", {"Connection Information": 0})]
@@ -330,6 +331,24 @@ class SessionTest(unittest.TestCase):
         self.assertNotIn("click", self.iv.tried)
         self.assertEqual(sum(self.read(self.OPEN_CLOSE, works=("click",), mouse=True)[0]), self.H8)
         self.assertEqual(self.iv.tried.index("click"), 4)
+
+    def test_goes_straight_to_what_worked_last_time(self):
+        self.read(self.OPEN_CLOSE, works=("click",), mouse=True)
+        self.read(self.OPEN_CLOSE, works=("click",), mouse=True, prefs=self.prefs)
+        self.assertEqual(self.iv.tried[0], "click")
+
+    def test_asks_ivanti_only_when_needed(self):
+        known = {"session_limits": {"Office": self.H8}}
+        self.watch(hours=1, settings=dict(known))
+        self.assertEqual(self.asked, 0)                          # our own login, limit known
+        self.watch(hours=1, settings=dict(known), start_now=False)
+        self.assertEqual(self.asked, 1)                          # someone else's login: ask once
+        self.watch(hours=1)
+        self.assertEqual(self.asked, 1)                          # limit unknown: ask once
+
+    def test_a_longer_session_than_expected_is_noticed(self):
+        self.watch(hours=3, settings={"session_limits": {"Office": 3600}})
+        self.assertEqual(self.settings["session_limits"]["Office"], self.H8)
 
     def test_classic_menu_lookup(self):
         file_menu = [("&Connections", None, [("Disconnect", 11, None), ("Suspend", 12, None),
@@ -360,6 +379,7 @@ class SessionTest(unittest.TestCase):
     # ---- the real watch loop on a simulated clock
     def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None):
         clock = Clock()
+        self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
         vpnstate = {"since": clock.now, "logins": [], "cuts": 0}
         keys = [(t0 + t, k) for t, k in keys] + [(t0 + hours * 3600, "\x1b")]
@@ -375,6 +395,7 @@ class SessionTest(unittest.TestCase):
             vpnstate["since"] = clock.now
             vpnstate["logins"].append(clock.now - t0)
             vpn.STATS["session_start"] = clock.now
+            vpn.DASH.set_row("VPN", None, "Connected · Juniper Networks Virtual Adapter")
             return True
 
         def disconnect(profile, names):
@@ -382,12 +403,14 @@ class SessionTest(unittest.TestCase):
                 vpnstate["since"], vpnstate["cuts"] = None, vpnstate["cuts"] + 1
             return disconnects
 
-        def read(profile, names, known=False):
+        def read(profile, names):
+            self.asked += 1
             used = clock.now - vpnstate["since"]
             return (limit - used, used) if readable else None
 
         class Screen:
-            rows, flash, act, idle = {}, None, None, ""
+            flash, act, idle = None, None, ""
+            rows = {"VPN": (None, "Connected · Juniper Networks Virtual Adapter", None)}
             def set_row(self, label, color, text, secs=None):
                 self.rows[label] = (color, text, secs)
                 if label == "Watch" and text not in rows:
