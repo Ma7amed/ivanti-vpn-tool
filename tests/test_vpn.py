@@ -101,11 +101,14 @@ class FakeIvanti:
             self.goto(moves[ctl.name])
         return True
 
+    covered = False
     works = vpn.WAYS + ("click",)
 
     def act(self, ctl, how, hwnd=0):
         """Like Ivanti: accepts every kind of press, but only some have an effect."""
         self.tried.append(how)
+        if how == "click" and self.covered:
+            raise vpn.Busy("covered", wait=60)
         return self.press(ctl) if how in self.works else True
 
     def fill(self, hwnd, box, code, step):
@@ -399,6 +402,18 @@ class SessionTest(unittest.TestCase):
         self.read(self.OPEN_CLOSE, works=("click",), mouse=True)
         self.read(self.OPEN_CLOSE, works=("click",), mouse=True, prefs=self.prefs)
         self.assertEqual(self.iv.tried[0], "click")
+
+    def test_covered_window_is_tried_later_without_the_useless_ways(self):
+        prefs = {"ways": {"Advanced Details": "click"}}
+        with mock.patch.object(FakeIvanti, "covered", True), self.assertRaises(vpn.Busy):
+            self.read(self.OPEN_CLOSE, works=("click",), mouse=True, prefs=prefs)
+        self.assertEqual(self.iv.tried, ["click"])
+        self.assertEqual(prefs["ways"], {"Advanced Details": "click"})      # not forgotten
+
+    def test_a_way_that_stopped_working_is_forgotten(self):
+        prefs = {"ways": {"Advanced Details": "click"}}
+        self.assertIsNone(self.read(self.OPEN_CLOSE, works=("expand",), mouse=True, prefs=prefs)[0])
+        self.assertEqual(sum(self.read(self.OPEN_CLOSE, works=("expand",), mouse=True, prefs=prefs)[0]), self.H8)
 
     def test_asks_ivanti_only_when_needed(self):
         known = {"session_limits": {"Office": self.H8}}

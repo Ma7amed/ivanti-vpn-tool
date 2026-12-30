@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261230.2"
+TOOL_VERSION = "20261230.3"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2197,24 +2197,51 @@ def press(ctl) -> bool:
             ctypes.windll.user32.SetCursorPos(pos.x, pos.y)   # pointer back where you left it
 
 
+class Busy(Exception):
+    """Can't click right now: you're using the laptop, or something covers the button.
+    `wait`: seconds until it's worth trying again."""
+
+    def __init__(self, text="", wait=0):
+        super().__init__(text)
+        self.wait = wait
+
+
 def _click_if_visible(ctl, hwnd):
-    """A real click, only if that spot really shows Ivanti (never into a window covering it)."""
+    """A real click, only if that spot really shows Ivanti (never into a window covering it).
+    If it's covered, Ivanti comes to the front for the click and goes back behind afterwards."""
     u32 = ctypes.windll.user32
     x, y = (ctl.rect[0] + ctl.rect[2]) // 2, ctl.center_y()
     u32.WindowFromPoint.argtypes, u32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
     u32.GetAncestor.argtypes, u32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
-    top = u32.GetAncestor(u32.WindowFromPoint(wintypes.POINT(x, y)) or 0, 2)       # GA_ROOT
-    if top != hwnd:
-        raise RuntimeError("covered by another window")
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    u32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+    keep = 0x1 | 0x2 | 0x10                                      # same size, same place, don't activate
+
+    def shows_ivanti():
+        return u32.GetAncestor(u32.WindowFromPoint(wintypes.POINT(x, y)) or 0, 2) == hwnd    # GA_ROOT
+
+    mine, raised = u32.GetForegroundWindow(), not shows_ivanti()
     pos = wintypes.POINT()
     u32.GetCursorPos(ctypes.byref(pos))
     try:
+        if raised:
+            u32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, keep)          # HWND_TOPMOST
+            time.sleep(0.2)
+            if not shows_ivanti():
+                raise Busy("covered by another window", wait=60)
         u32.SetCursorPos(x, y)
         u32.mouse_event(2, 0, 0, 0, 0)
         u32.mouse_event(4, 0, 0, 0, 0)
         time.sleep(0.05)
     finally:
         u32.SetCursorPos(pos.x, pos.y)
+        if raised:
+            time.sleep(0.15)                                     # let the click arrive first
+            u32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, keep)          # HWND_NOTOPMOST
+            if mine and mine != hwnd:
+                u32.SetForegroundWindow(mine)
+                u32.SetWindowPos(hwnd, mine, 0, 0, 0, 0, keep)                   # right behind your window
 
 
 def _space_key(w, hwnd):
@@ -2267,6 +2294,8 @@ def act(ctl, how, hwnd=0) -> bool:
         else:
             _click_if_visible(ctl, hwnd)
         return True
+    except Busy:
+        raise
     except Exception as e:
         log(f"'{ctl.name}': {how} not possible ({type(e).__name__}: {str(e)[:80]})")
         return False
@@ -2284,7 +2313,10 @@ def nx_operate(hwnd, name, find, opened, mouse=False):
     """Press a New-UX control and check that it did something - Ivanti accepts some kinds of
     press without reacting. Remembers what worked. Returns the new snapshot, or None."""
     best = best_way(name)
-    for how in sorted(WAYS + (("click",) if mouse else ()), key=lambda w: w != best):
+    ways = sorted(WAYS + (("click",) if mouse else ()), key=lambda w: w != best)
+    if mouse and best == "click":                            # the others are known not to work
+        ways = ["click"]
+    for how in ways:
         ctl, until = find(snapshot(hwnd)), time.time() + 1.5
         while not ctl and time.time() < until:               # the panel is still moving
             time.sleep(0.25)
@@ -2305,6 +2337,9 @@ def nx_operate(hwnd, name, find, opened, mouse=False):
                     save_settings(ways={**(load_settings().get("ways") or {}), name: how})
                 return snap
         log(f"'{name}': {how} was accepted but nothing opened")
+    if best:                                                 # stopped working: try them all next time
+        _WAY.pop(name, None)
+        save_settings(ways={k: v for k, v in (load_settings().get("ways") or {}).items() if k != name})
     return None
 
 
@@ -2808,10 +2843,6 @@ def nx_read_session(hwnd, profile, names, mouse=False, timeout=15):
     return found
 
 
-class Busy(Exception):
-    """Reading needs a click, and you're using the mouse or keyboard."""
-
-
 def read_session(profile, names):
     """(seconds left, seconds used) of the running session, or None. Never starts Ivanti.
     Raises Busy if it needs the mouse while you're using the laptop."""
@@ -3078,8 +3109,10 @@ class SessionTimer:
                         "row": "Watch"}
         try:
             self._learned(read_session(self.profile, self.names))
-        except Busy:                                     # quietly again at the next check
-            self.reads, self.next_read, self.waiting = self.reads - 1, 0.0, True
+        except Busy as e:                                # quietly again later
+            if str(e):
+                log(f"session time: {e} - trying again later")
+            self.reads, self.next_read, self.waiting = self.reads - 1, time.time() + e.wait, True
         else:
             self.waiting = False
         finally:

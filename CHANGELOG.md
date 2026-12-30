@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261230.3] - 2026-12-30
+- New UI: reading the session time also works when another window covers Ivanti. While you're idle, Ivanti comes to the front for about a second and goes back behind your window
+- When the way that worked is known, the others aren't tried any more
+
 ## [20261230.2] - 2026-12-30
 - New UI: reading the session time no longer moves the mouse while you use the laptop. It first tries without the mouse; if a click is needed, it waits until you haven't touched mouse or keyboard for 2 seconds
 - Opening a connection's details also tries other ways before the mouse
