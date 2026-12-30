@@ -281,6 +281,68 @@ class ClassicTest(unittest.TestCase):
         self.assertEqual(status, "connected")
 
 
+class FakeMenu:
+    """Behaves like an open Windows menu: arrow keys move the highlight, Enter chooses."""
+    def __init__(self, items):
+        self.root, self.open, self.at, self.chosen = items, [items], [None], None
+
+    def key(self, vk):
+        menu, at = self.open[-1], self.at[-1]
+        if vk == vpn.VK_DOWN:
+            self.at[-1] = 0 if at is None else (at + 1) % len(menu)
+        elif vk == vpn.VK_RIGHT and at is not None and menu[at][1]:
+            self.open.append(menu[at][1])
+            self.at.append(0)
+        elif vk == vpn.VK_RETURN and at is not None:
+            self.chosen = menu[at][0]
+
+    def highlighted(self, menu, pos):
+        return any(m is menu and a == pos for m, a in zip(self.open, self.at))
+
+    def is_open(self, menu):
+        return any(m is menu for m in self.open)
+
+
+class ClassicMenuTest(unittest.TestCase):
+    WANTED = "Advanced Connection Details"
+
+    def menu(self):
+        return FakeMenu([("&Connections", [("Disconnect", None), ("Suspend", None), ("Ad&vanced Connection Details...\t", None),
+                                           ("Edit", None), ("Delete", None), ("Forget Saved Settings", None)]),
+                         ("Logs", [("Save As...", None)]), ("UI Mode", [("New-UX", None)]), ("Close", None)])
+
+    def choose(self, m, wanted=WANTED, **replace):
+        path, seen = vpn.find_menu_path(m.root, wanted, len, lambda x, k: x[k][0], lambda x, k: x[k][1])
+        if not path:
+            return seen
+        how = dict(count=len, highlighted=m.highlighted, is_open=m.is_open, key=m.key)
+        how.update(replace)
+        with mock.patch.object(vpn, "time", Clock()):
+            return vpn.choose_menu_path(path, **how)
+
+    def test_chooses_exactly_the_right_item(self):
+        m = self.menu()
+        self.assertTrue(self.choose(m))
+        self.assertIn("vanced Connection Details", m.chosen)
+
+    def test_missing_item_is_reported(self):
+        self.assertIn("Delete", self.choose(self.menu(), wanted="Something else"))
+
+    def test_nothing_is_chosen_when_the_highlight_is_elsewhere(self):
+        m = self.menu()                                          # e.g. the pointer rests on 'Delete'
+        def key(vk):
+            m.key(vk)
+            if len(m.open) == 2:
+                m.at[-1] = 4
+        self.assertFalse(self.choose(m, key=key))
+        self.assertIsNone(m.chosen)
+
+    def test_nothing_is_chosen_when_the_submenu_does_not_open(self):
+        m = self.menu()
+        self.assertFalse(self.choose(m, key=lambda vk: vk != vpn.VK_RIGHT and m.key(vk)))
+        self.assertIsNone(m.chosen)
+
+
 class ColourTest(unittest.TestCase):
     def test_every_press_changes_the_colour_and_reaches_all(self):
         saved = {}
@@ -349,14 +411,6 @@ class SessionTest(unittest.TestCase):
     def test_a_longer_session_than_expected_is_noticed(self):
         self.watch(hours=3, settings={"session_limits": {"Office": 3600}})
         self.assertEqual(self.settings["session_limits"]["Office"], self.H8)
-
-    def test_classic_menu_lookup(self):
-        file_menu = [("&Connections", None, [("Disconnect", 11, None), ("Suspend", 12, None),
-                                             ("Ad&vanced Connection Details...\tF4", 13, None), ("Delete", 14, None)]),
-                     ("Close", 20, None)]
-        look = dict(count=len, text=lambda m, k: m[k][0], sub=lambda m, k: m[k][2], item_id=lambda m, k: m[k][1])
-        self.assertEqual(vpn.find_menu_item(file_menu, "Advanced Connection Details", **look)[0], 13)
-        self.assertEqual(vpn.find_menu_item(file_menu[1:], "Advanced Connection Details", **look), (None, ["Close"]))
 
     def test_reads_and_folds_the_details_away_again(self):
         found, pressed = self.read([("nx_connected", {"Advanced Details": 1}),

@@ -48,7 +48,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261229.12"
+TOOL_VERSION = "20261230"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -2807,26 +2807,57 @@ def classic_read_session(profile):
     return s_session(snapshot(hwnd)) if hwnd else None
 
 
-def find_menu_item(menu, wanted, count, text, sub, item_id):
-    """Command id of the first item starting with `wanted`, searching submenus too.
-    Returns (id or None, every text seen)."""
+def find_menu_path(menu, wanted, count, text, sub):
+    """Where the first item starting with `wanted` is, searching submenus too:
+    ([(menu, position), ...] from the outside in, or None; every text seen)."""
     seen = []
     for k in range(count(menu)):
         t = text(menu, k).replace("&", "").split("\t")[0].strip()
         seen.append(t)
         if t.lower().startswith(wanted.lower()):
-            return item_id(menu, k), seen
+            return [(menu, k)], seen
         child = sub(menu, k)
         if child:
-            found, more = find_menu_item(child, wanted, count, text, sub, item_id)
+            path, more = find_menu_path(child, wanted, count, text, sub)
             seen += more
-            if found:
-                return found, seen
+            if path:
+                return [(menu, k)] + path, seen
     return None, seen
 
 
-def classic_menu_command(main, wanted):
-    """Open the File menu with window messages (no mouse), look up an item, close the menu."""
+VK_RETURN, VK_ESCAPE, VK_RIGHT, VK_DOWN = 0x0D, 0x1B, 0x27, 0x28
+
+
+def choose_menu_path(path, count, highlighted, is_open, key) -> bool:
+    """Walk an open menu with keys and choose the last item of `path`. Enter is only sent
+    while exactly that item is highlighted: its neighbours are Suspend and Delete."""
+    def wait(cond, seconds=0.6):
+        until = time.time() + seconds
+        while time.time() < until:
+            if cond():
+                return True
+            time.sleep(0.03)
+        return cond()
+
+    for depth, (menu, pos) in enumerate(path):
+        if not wait(lambda: is_open(menu)):
+            log(f"classic menu: level {depth + 1} didn't open")
+            return False
+        for _ in range(count(menu) + 2):
+            if highlighted(menu, pos):
+                break
+            key(VK_DOWN)
+            wait(lambda: highlighted(menu, pos), 0.15)
+        if not highlighted(menu, pos):
+            log(f"classic menu: couldn't highlight item {pos + 1} on level {depth + 1}")
+            return False
+        key(VK_RETURN if depth == len(path) - 1 else VK_RIGHT)
+    return True
+
+
+def classic_choose_from_file_menu(main, wanted) -> bool:
+    """Open the File menu and choose an item, with messages sent to Ivanti only: no mouse,
+    and nothing you type meanwhile is affected."""
     u32 = ctypes.windll.user32
     H, U = wintypes.HANDLE, wintypes.UINT
     u32.PostMessageW.argtypes = [wintypes.HWND, U, wintypes.WPARAM, wintypes.LPARAM]
@@ -2837,55 +2868,75 @@ def classic_menu_command(main, wanted):
     u32.GetMenuItemCount.argtypes = [H]
     u32.GetMenuStringW.argtypes = [H, U, wintypes.LPWSTR, ctypes.c_int, U]
     u32.GetSubMenu.argtypes, u32.GetSubMenu.restype = [H, ctypes.c_int], H
-    u32.GetMenuItemID.argtypes, u32.GetMenuItemID.restype = [H, ctypes.c_int], U
+    u32.GetMenuState.argtypes, u32.GetMenuState.restype = [H, U, U], U
 
-    def popup():
-        h = None
+    def popups():
+        """{menu handle: its window} of Ivanti's open menus."""
+        res, h = {}, None
         while True:
             h = u32.FindWindowExW(None, h, "#32768", None)
-            if not h or (u32.IsWindowVisible(h) and _exe_of_hwnd(h) == "pulse.exe"):
-                return h
+            if not h:
+                return res
+            if u32.IsWindowVisible(h) and _exe_of_hwnd(h) == "pulse.exe":
+                menu = ctypes.c_size_t()
+                u32.SendMessageTimeoutW(h, 0x1E1, 0, 0, 2, 500, ctypes.byref(menu))      # MN_GETHMENU
+                res[menu.value] = h
 
     def text(menu, k):
         buf = ctypes.create_unicode_buffer(200)
         u32.GetMenuStringW(menu, k, buf, 200, 0x400)             # MF_BYPOSITION
         return buf.value
 
+    def flags(menu, k):
+        state = u32.GetMenuState(menu, k, 0x400)
+        return 0 if state == 0xFFFFFFFF else state
+
+    def key(vk):
+        target = next(iter(popups().values()), None)
+        if target:
+            u32.PostMessageW(target, 0x100, vk, 1 | u32.MapVirtualKeyW(vk, 0) << 16)     # WM_KEYDOWN
+
     button = s_find(snapshot(main), "Button", "File")
     handle = button.wrap().handle if button else None
     if not handle:
         log("classic menu: no File button")
-        return None
+        return False
     l, t, r, b = button.rect
     at = ((b - t) // 2) << 16 | ((r - l) // 2)
-    u32.PostMessageW(handle, 0x201, 1, at)                       # WM_LBUTTONDOWN / UP
-    u32.PostMessageW(handle, 0x202, 0, at)
-    until, h = time.time() + 1.5, None
-    while not h and time.time() < until:
-        time.sleep(0.05)
-        h = popup()
-    if not h:
-        log("classic menu: the File menu didn't open")
-        return None
+    guard = GUARD
+    if guard:
+        guard.paused = True                                      # giving the keyboard back would close the menu
     try:
-        menu = ctypes.c_size_t()
-        u32.SendMessageTimeoutW(h, 0x1E1, 0, 0, 2, 1000, ctypes.byref(menu))     # MN_GETHMENU
-        if not menu.value:
-            log("classic menu: not a standard Windows menu")
-            return None
-        found, seen = find_menu_item(menu.value, wanted, u32.GetMenuItemCount, text, u32.GetSubMenu,
-                                     u32.GetMenuItemID)
-        if not found:
-            log(f"classic menu: no '{wanted}' in {seen}")
-        return found
-    finally:
-        u32.PostMessageW(main, 0x1F, 0, 0)                       # WM_CANCELMODE closes the menu
-        for _ in range(20):
-            if not popup():
-                break
+        u32.PostMessageW(handle, 0x201, 1, at)                   # WM_LBUTTONDOWN / UP
+        u32.PostMessageW(handle, 0x202, 0, at)
+        until, menus = time.time() + 1.5, {}
+        while not menus and time.time() < until:
             time.sleep(0.05)
+            menus = popups()
+        root = next(iter(menus), None)
+        if not root:
+            log("classic menu: the File menu didn't open" if not menus else "classic menu: not a standard menu")
+            return False
+        path, seen = find_menu_path(root, wanted, u32.GetMenuItemCount, text, u32.GetSubMenu)
+        if not path:
+            log(f"classic menu: no '{wanted}' in {seen}")
+            return False
+        if flags(*path[-1]) & 3:                                 # MF_GRAYED | MF_DISABLED
+            log(f"classic menu: '{wanted}' is greyed out (no connection selected?)")
+            return False
+        return choose_menu_path(path, u32.GetMenuItemCount, lambda m, k: bool(flags(m, k) & 0x80),   # MF_HILITE
+                                lambda m: m in popups(), key)
+    finally:
+        time.sleep(0.15)
+        for _ in range(4):                                       # close whatever is still open
+            if not popups():
+                break
+            key(VK_ESCAPE)
+            time.sleep(0.1)
         else:
-            u32.PostMessageW(popup() or main, 0x100, 0x1B, 0)    # Esc
+            u32.PostMessageW(main, 0x1F, 0, 0)                   # WM_CANCELMODE
+        if guard:
+            guard.paused = False
 
 
 def classic_open_and_read(profile):
@@ -2894,11 +2945,9 @@ def classic_open_and_read(profile):
     if not main:
         log("session time: Ivanti's window isn't open")
         return None
-    cmd = classic_menu_command(main, "Advanced Connection Details")
-    if not cmd:
+    if not classic_choose_from_file_menu(main, "Advanced Connection Details"):
         return None
-    ctypes.windll.user32.PostMessageW(main, 0x111, cmd, 0)       # WM_COMMAND
-    until, found, opened = time.time() + 4, None, None
+    until, found, opened = time.time() + 6, None, None
     while not found and time.time() < until:
         time.sleep(0.2)
         opened = next((h for h, t in classic_windows() if t.startswith("Advanced details")), None)
