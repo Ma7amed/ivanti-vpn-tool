@@ -2,11 +2,12 @@
 
     python release.py              newest ivanti-vpn-tool*.zip from Downloads
     python release.py some.zip     this one
-    python release.py --yes        don't ask
+    python release.py --yes        never ask
 
 Unpacks the zip over this folder, runs the tests, commits, pushes, waits for the tests on GitHub,
-creates the release and waits until vpn.exe is attached. Stops at the first problem; run it again
-to continue where it stopped. If the version is already released, it only commits and pushes.
+creates the release and waits until vpn.exe is attached. It goes on by itself as long as the tests
+succeed. It only asks when this folder has changes of its own: they would be overwritten or published.
+Stops at the first problem; run it again to continue where it stopped. If the version is already released, it only commits and pushes.
 """
 import json
 import os
@@ -132,7 +133,7 @@ def main():
     print(f"\n  {tag}" + ("  (already released: this only updates the files on GitHub)" if released else ""))
     print("\n".join(f"    - {x}" for x in news))
     print("\n" + (stat or "  nothing new to commit"))
-    ask("Push this to GitHub?" if released else f"Publish {tag}?", yes)
+    say("tests passed - " + ("pushing to GitHub" if released else f"publishing {tag}"))
 
     if stat:
         title = re.sub(r"[*`]", "", news[0]) if news and not released else "update files"
