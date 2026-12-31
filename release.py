@@ -96,6 +96,55 @@ def releases():
     return found, users
 
 
+FILES = {"vpn.exe", "vpn.py", "vpnlauncher.exe"}
+
+
+def state_of(tag):
+    """What is on GitHub: "" = nothing, "tag" = only the tag, "partly" = a release without all its
+    files, "done" = complete. And whether it's the one for everybody (not a test version)."""
+    raw = json.loads(run("gh", "api", "repos/{owner}/{repo}/releases?per_page=100"))
+    r = next((r for r in raw if r["tag_name"] == tag), None)
+    if r:
+        done = not r["draft"] and FILES <= {a["name"] for a in r["assets"]}
+        return "done" if done else "partly", not r["prerelease"] and not r["draft"]
+    return "tag" if run("git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}") else "", False
+
+
+def publish(tag):
+    """Create the release and wait for vpn.exe. GitHub sometimes answers with an error (HTTP 5xx),
+    with or without having done the job - so look what is there, clean up and try again."""
+    build = "the build of vpn.exe"
+    for attempt in range(1, 6):
+        state, stable = state_of(tag)
+        old = [r for r in runs_of("release.yml") if r["headBranch"] == tag]
+        going = next((r for r in old if r["status"] != "completed"), None)
+        if state == "done":
+            return
+        if going:
+            return wait_for_run("release.yml", lambda r: r["databaseId"] == going["databaseId"], build)
+        if stable:
+            stop(f"{tag} is what users have, but its files are missing - look at the Releases page")
+        if state:                                        # a leftover: start clean
+            say(f"removing the unfinished {tag} from GitHub")
+            if state == "partly":
+                run("gh", "release", "delete", tag, "--yes", check=False)
+            run("git", "push", "origin", f":refs/tags/{tag}", check=False)
+            run("git", "tag", "-d", tag, check=False)
+        r = subprocess.run(["gh", "release", "create", tag, "--target", "main", "--title", f"VPN Tool {tag}",
+                            "--notes", "See CHANGELOG", "--prerelease"],
+                           cwd=REPO, text=True, encoding="utf-8", errors="replace",
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if r.returncode == 0:
+            seen = {r["databaseId"] for r in old}
+            return wait_for_run("release.yml", lambda r: r["headBranch"] == tag and r["databaseId"] not in seen, build)
+        if not re.search(r"HTTP 5\d\d|timeout|connection|EOF", r.stdout, re.I):
+            stop(f"gh release create failed\n{r.stdout}")
+        say(f"GitHub had a problem ({(re.search(r'HTTP 5[0-9][0-9]', r.stdout) or ['no answer'])[0]})"
+            f" - trying again in {attempt * 10}s")
+        time.sleep(attempt * 10)
+    stop("GitHub still has problems (see githubstatus.com) - run this again later, it continues from here")
+
+
 def ago(stamp):
     hours = (time.time() - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))) / 3600
     return f"{hours * 60:.0f} minutes ago" if hours < 1 else f"{hours:.0f} hours ago" if hours < 48 else f"{hours / 24:.0f} days ago"
@@ -118,7 +167,7 @@ def promote(version, yes):
         stop(f"there is no release v{version}")
     if ver_key(pick["v"]) <= ver_key(users):
         stop(f"v{pick['v']} isn't newer than what users have - nothing to promote")
-    missing = {"vpn.exe", "vpn.py", "vpnlauncher.exe"} - pick["files"]
+    missing = FILES - pick["files"]
     if missing:
         stop(f"v{pick['v']} isn't complete ({', '.join(sorted(missing))} missing) - is it still being built?")
     tag = f"v{pick['v']}"
@@ -142,13 +191,16 @@ def changes(version, text=None):
     return [x[2:].strip() for x in m.group(1).splitlines() if x.startswith("- ")] if m else []
 
 
+def runs_of(workflow):
+    return json.loads(run("gh", "run", "list", "--workflow", workflow, "--limit", "20",
+                          "--json", "databaseId,headSha,headBranch,status") or "[]")
+
+
 def wait_for_run(workflow, matches, what):
     """Wait until GitHub has started the run and then until it has finished."""
     say(f"waiting for {what} on GitHub")
     for _ in range(40):
-        runs = json.loads(run("gh", "run", "list", "--workflow", workflow, "--limit", "10",
-                              "--json", "databaseId,headSha,headBranch") or "[]")
-        hit = next((r for r in runs if matches(r)), None)
+        hit = next((r for r in runs_of(workflow) if matches(r)), None)
         if hit:
             break
         time.sleep(3)
@@ -177,7 +229,7 @@ def main():
     say(f"unpacking {path.name}  ({time.strftime('%d %b %H:%M', time.localtime(path.stat().st_mtime))})")
     version = unpack(path)
     tag = f"v{version}"
-    released = bool(run("git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"))
+    released = state_of(tag)[0] == "done"
 
     say("running the tests here")
     if run(sys.executable, "-X", "utf8", "-m", "unittest", "discover", "-s", "tests", check=False, show=True):
@@ -201,9 +253,7 @@ def main():
     if released:
         say("done - the files on GitHub are up to date")
         return
-    run("gh", "release", "create", tag, "--target", "main", "--title", f"VPN Tool {tag}", "--notes", "See CHANGELOG",
-        "--prerelease")
-    wait_for_run("release.yml", lambda r: r["headBranch"] == tag, "the build of vpn.exe")
+    publish(tag)
     say(f"{tag} is published as a test version - get it with  u  or  vpn update")
     say(users_line())
 
