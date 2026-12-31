@@ -3,7 +3,10 @@
  * It has no console window of its own. It reads %LOCALAPPDATA%\VPNTool\launch.txt
  * (line 1: program, line 2: script or empty - written by "vpn install") and starts
  *     wt.exe -w new --title "VPN Tool" <program> [script] [args]
- * as administrator, so the tool opens straight in Windows Terminal: no black window.
+ * so the tool opens straight in Windows Terminal: no black window. As administrator, except for
+ * the commands that don't need it (see NO_ADMIN): those open without the Windows question.
+ * vpn-core.exe older than v20261231.3 can only run as administrator: PLAIN_OK (a file next to it,
+ * written by the tool) says that it can do without.
  * Without Windows Terminal it starts the program as administrator directly.
  * Named vpnoff.exe it adds "off".
  *
@@ -21,10 +24,26 @@ static void trim(wchar_t *s) {
     while (n && (s[n - 1] == L'\r' || s[n - 1] == L'\n' || s[n - 1] == L' ')) s[--n] = 0;
 }
 
-static int run_as_admin(const wchar_t *file, const wchar_t *params, const wchar_t *dir) {
+/* "report" and "inspect" are not here: they read Ivanti's window, and Windows doesn't allow that
+   without administrator rights when the tool (as administrator) had started Ivanti */
+static const wchar_t *NO_ADMIN[] = { L"config", L"update", L"rollback", L"setup", L"profile", L"install", L"help" };
+#define PLAIN_OK L"no-admin-ok.txt"
+
+/* is it just one of the commands above? */
+static int no_admin_needed(const wchar_t *args) {
+    wchar_t w[16] = {0};
+    size_t n = wcscspn(args, L" \t"), k;
+    if (n == 0 || n > 15 || args[n + wcsspn(args + n, L" \t")]) return 0;
+    wmemcpy(w, args, n);
+    for (k = 0; k < sizeof(NO_ADMIN) / sizeof(*NO_ADMIN); k++)
+        if (!_wcsicmp(w, NO_ADMIN[k])) return 1;
+    return 0;
+}
+
+static int launch(const wchar_t *file, const wchar_t *params, const wchar_t *dir, int admin) {
     SHELLEXECUTEINFOW si = { sizeof(si) };
     si.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    si.lpVerb = L"runas";
+    si.lpVerb = admin ? L"runas" : L"open";
     si.lpFile = file;
     si.lpParameters = params;
     si.lpDirectory = dir;
@@ -80,17 +99,24 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE p, PWSTR cmd, int show) {
     if (*script) _snwprintf(line, BIG, L"\"%ls\" \"%ls\" %ls%ls", prog, script, extra, own_args());
     else         _snwprintf(line, BIG, L"\"%ls\" %ls%ls", prog, extra, own_args());
 
-    /* Windows Terminal, as administrator */
+    int admin = *extra || !no_admin_needed(own_args());
+    if (!admin && !*script) {                               /* vpn-core.exe: an old one? */
+        wchar_t ok[MAX_PATH];
+        _snwprintf(ok, MAX_PATH, L"%ls\\%ls", home, PLAIN_OK);
+        if (GetFileAttributesW(ok) == INVALID_FILE_ATTRIBUTES) admin = 1;
+    }
+
+    /* Windows Terminal */
     _snwprintf(wt, MAX_PATH, L"%ls\\Microsoft\\WindowsApps\\wt.exe", local);
     if (GetFileAttributesW(wt) != INVALID_FILE_ATTRIBUTES) {
         _snwprintf(params, BIG, L"-w new --title \"VPN Tool\" -d \"%ls\" %ls", home, line);
-        int err = run_as_admin(wt, params, home);
+        int err = launch(wt, params, home, admin);
         if (err == 0 || err == ERROR_CANCELLED) return 0;     /* started, or you said No */
     }
-    /* no Windows Terminal: the program itself, as administrator */
+    /* no Windows Terminal: the program itself */
     if (*script) _snwprintf(params, BIG, L"\"%ls\" %ls%ls", script, extra, own_args());
     else         _snwprintf(params, BIG, L"%ls%ls", extra, own_args());
-    int err = run_as_admin(prog, params, home);
+    int err = launch(prog, params, home, admin);
     if (err && err != ERROR_CANCELLED) {
         wchar_t msg[BIG];
         _snwprintf(msg, BIG, L"Couldn't start:\n%ls\n\nError %d. Run the vpn.exe from GitHub again to repair.", prog, err);

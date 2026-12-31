@@ -10,7 +10,7 @@ pushd launcher
 windres vpnlauncher.rc -O coff -o res.o || (popd & goto :err)
 gcc -O2 -s -municode -mwindows -o ..\vpnlauncher.exe vpnlauncher.c res.o -lshell32 || (popd & goto :err)
 popd
-python -m PyInstaller --noconfirm --onefile --console --name vpn --uac-admin --icon docs\icon.ico ^
+python -m PyInstaller --noconfirm --onefile --console --name vpn --icon docs\icon.ico ^
     --collect-all pywinauto --collect-all comtypes --collect-all keyring ^
     --hidden-import comtypes.gen.UIAutomationClient ^
     --add-binary "vpnlauncher.exe;." --add-data "vpn.py;." ^

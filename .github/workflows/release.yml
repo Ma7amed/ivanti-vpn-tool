@@ -46,7 +46,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install "pyinstaller>=6" -r requirements.txt
           python -c "from pywinauto.uia_defines import IUIA; IUIA(); import comtypes.gen.UIAutomationClient; print('UI Automation helper generated')"
-          pyinstaller --noconfirm --onefile --console --name vpn --uac-admin --icon docs/icon.ico --collect-all pywinauto --collect-all comtypes --collect-all keyring --hidden-import comtypes.gen.UIAutomationClient --add-binary "vpnlauncher.exe;." --add-data "vpn.py;." vpn.py
+          pyinstaller --noconfirm --onefile --console --name vpn --icon docs/icon.ico --collect-all pywinauto --collect-all comtypes --collect-all keyring --hidden-import comtypes.gen.UIAutomationClient --add-binary "vpnlauncher.exe;." --add-data "vpn.py;." vpn.py
 
       - name: Release notes from CHANGELOG
         shell: pwsh
@@ -63,3 +63,4 @@ jobs:
           files: |
             dist/vpn.exe
             vpn.py
+            vpnlauncher.exe

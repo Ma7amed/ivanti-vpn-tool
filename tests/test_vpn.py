@@ -457,7 +457,8 @@ class SessionTest(unittest.TestCase):
 
     # ---- the real watch loop on a simulated clock
     def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0,
-              suspend=None, fail_logins=False, take_over=None):
+              suspend=None, fail_logins=False, take_over=None,
+              update=None, resume=None):
         clock = Clock()
         self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
@@ -513,6 +514,19 @@ class SessionTest(unittest.TestCase):
             redraw = lambda self: None
             unsay = lambda self, *starts: Lines(events).unsay(*starts)
 
+        ups = types.SimpleNamespace(ver=update, notes=["something new"], tick=lambda: None)
+        self.installed, self.restarted = [], None
+
+        def install(ver, show):
+            show("downloading")
+            self.installed.append(round(clock.now - t0))
+            if ver == "bad":
+                raise OSError("no network")
+
+        def go_on(info):
+            self.restarted = info
+            raise SystemExit
+
         class Lines:                                          # the real Dash.unsay on our list
             unsay = vpn.Dash.unsay
             def __init__(self, events):
@@ -531,10 +545,14 @@ class SessionTest(unittest.TestCase):
                 screen_unavailable=lambda: "", reach_check=lambda h: (True, ""), vpn_server_host=lambda *a: "x",
                 internet_interfaces=lambda: [nif], forward_table=lambda: [], plan=lambda *a: ({}, [], []),
                 step_routes=lambda **kw: nif, step_check=lambda n: None, taskbar=lambda s: None,
-                totp_secret=lambda: "S", TOKEN_FAILS=[], out=lambda *a, **k: None,
+                totp_secret=lambda: "S", TOKEN_FAILS=[], UPDATE=ups, install_update=install,
+                continue_in_new_version=go_on, RESUME=resume or {}, out=lambda *a, **k: None,
                 ONE=types.SimpleNamespace(asked=lambda: take_over is not None and clock.now - t0 >= take_over),
                 STATS={"tokens_sent": 0, "session_start": clock.now if start_now else None}):
-            self.result = vpn.watch_loop(nif)
+            try:
+                self.result = vpn.watch_loop(nif)
+            except SystemExit:
+                self.result = "restarted"
         self.events, self.rows, self.settings, self.vpnstate = events, rows, settings, vpnstate
         return [t for _, t in events]
 
@@ -649,6 +667,43 @@ class SessionTest(unittest.TestCase):
         with mock.patch.multiple(vpn, TOKEN_FAILS=[], load_settings=dict, save_settings=lambda **kw: None):
             vpn.note_token_fails(2)
             self.assertEqual(len(vpn.recent_token_fails()), 2)
+
+    # ---- updating from the watch screen
+    def test_u_twice_updates_and_tells_the_new_version_everything(self):
+        self.watch(hours=3, update="20990101", keys=[(3600, "u"), (3605, "u")], suspend=None)
+        self.assertEqual(self.result, "restarted")
+        self.assertAlmostEqual(self.installed[0], 3605, delta=2)
+        info, t0 = self.restarted, Clock().now
+        self.assertEqual((info["from"], info["to"], info["reconnects"]), (vpn.TOOL_VERSION, "20990101", 0))
+        self.assertAlmostEqual(info["up_since"], t0, delta=30)
+        self.assertAlmostEqual(info["end"], t0 + self.H8, delta=60)
+        self.assertEqual(self.vpnstate["cuts"], 0)                 # the VPN isn't touched
+
+    def test_u_and_esc_or_nothing_changes_nothing(self):
+        for keys in ([(60, "u"), (65, "\x1b")], [(60, "u"), (200, "u"), (300, "n")], [(60, "u")]):
+            self.watch(hours=1, update="20990101", keys=keys)
+            self.assertIs(self.result, True)                       # watched to the end
+            self.assertEqual(self.installed, [])
+        self.watch(hours=1, keys=[(60, "u"), (65, "u")])           # no update there
+        self.assertEqual(self.installed, [])
+
+    def test_no_update_while_suspended(self):
+        self.watch(hours=1, update="20990101", suspend=(600, 1200), keys=[(700, "u"), (705, "u")])
+        self.assertEqual(self.installed, [])
+
+    def test_failed_update_keeps_watching(self):
+        texts = self.watch(hours=1, update="bad", keys=[(60, "u"), (65, "u")])
+        self.assertIs(self.result, True)
+        self.assertEqual(texts[-2], f"couldn't update: OSError: no network - still on v{vpn.TOOL_VERSION}")
+
+    def test_the_new_version_carries_on(self):
+        now = Clock().now
+        texts = self.watch(hours=1, start_now=False, resume={
+            "from": "20261231", "up_since": now - 7200, "reconnects": 2, "end": now + 9000, "approx": False})
+        self.assertEqual(self.asked, 0)                            # Ivanti isn't disturbed
+        self.assertEqual(texts[1:-1], [f"Updated v20261231 → v{vpn.TOOL_VERSION} · still watching"])
+        self.assertIn("up 2h 00m · session ends " + time.strftime("%H:%M", time.localtime(now + 9000))
+                      + " · 2 reconnects", " ".join(self.rows))
 
     def test_hands_over_to_another_window(self):
         texts = self.watch(hours=1, take_over=600)
@@ -887,6 +942,186 @@ class RollbackTest(unittest.TestCase):
     def test_no_backup(self):
         self.rollback()
         self.assertEqual(vpn.script_version(self.cur), vpn.TOOL_VERSION)
+
+
+class UpdateTest(unittest.TestCase):
+    def check(self, version, assets=("vpn.py", "vpn.exe"), settings=None):
+        info = {"tag_name": f"v{version}", "assets": [{"name": n} for n in assets]}
+        log = f"## [{version}] - x\n- **First** thing that changed. More about it\n- Second\n\n## [{vpn.TOOL_VERSION}] - x\n- old\n"
+        get = lambda url, timeout=0: (vpn.json.dumps(info) if "api.github" in url else log).encode()
+        with mock.patch.multiple(vpn, _http_get=get, load_settings=lambda: settings or {},
+                                 save_settings=lambda **kw: None):
+            up = vpn.Updates()
+            up.next = time.time() + 9999
+            up.check()
+        return up
+
+    def test_what_is_offered(self):
+        up = self.check("20990101")
+        self.assertEqual((up.ver, up.notes), ("20990101", ["First thing that changed", "Second"]))
+        self.assertIsNone(self.check(vpn.TOOL_VERSION).ver)
+        self.assertIsNone(self.check("20200101").ver)
+        self.assertIsNone(self.check("20990101", settings={"skip_update": "20990101"}).ver)
+        up = self.check("20990101", assets=())                     # published, but vpn.exe isn't built yet
+        self.assertIsNone(up.ver)
+        self.assertLess(up.next, time.time() + 1801)               # looks again soon
+
+    def test_checks_again_while_watching(self):
+        clock, checks = Clock(), []
+        up = vpn.Updates()
+        now = types.SimpleNamespace(Thread=lambda target, daemon: types.SimpleNamespace(
+            start=lambda: (checks.append(clock.now), setattr(up, "busy", False))))
+        with mock.patch.multiple(vpn, time=clock, threading=now):
+            for _ in range(9 * 60):
+                up.tick()
+                clock.sleep(60)
+        self.assertEqual([round((c - checks[0]) / 3600) for c in checks], [0, 4, 8])
+
+    # ---- the restart, with real processes
+    HEAD = """
+import json, os, sys
+here = os.path.dirname(os.path.abspath(sys.argv[0])); info = os.path.join(here, "restart.json")
+def say(x): open(os.path.join(here, "said"), "a").write(x + "\\n")
+def running(): d = json.load(open(info)); os.remove(info); return d
+assert os.environ["VPNTOOL_CHILD"] == "1" and sys.argv[1:] == ["watch"]
+"""
+
+    def restart(self, new, old="say('old ' + str(running().get('failed')))"):
+        with tempfile.TemporaryDirectory() as d:
+            script, settings = os.path.join(d, "vpn.py"), {}
+            for path, code in ((script, new), (script + ".bak", old)):
+                with open(path, "w") as f:
+                    f.write(self.HEAD + code)
+            with mock.patch.multiple(vpn, RESTART_FILE=os.path.join(d, "restart.json"), clean_env=lambda: dict(os.environ),
+                                     save_settings=lambda **kw: settings.update(kw), running_installed=lambda: True), \
+                    mock.patch.object(sys, "argv", [script]), mock.patch("signal.signal"):
+                vpn.write_restart({"from": "1", "to": "2"})
+                code = vpn.run_new_version()
+                self.assertFalse(os.path.exists(vpn.RESTART_FILE))
+            with open(os.path.join(d, "said")) as f:
+                return code, f.read().split("\n")[:-1], settings
+
+    def test_restart(self):
+        self.assertEqual(self.restart("say('new from ' + running()['from'])"), (0, ["new from 1"], {}))
+
+    def test_updating_twice_in_the_same_window(self):
+        code, said, _ = self.restart("""
+again = os.path.join(here, "again")
+say(running()["from"])
+if not os.path.exists(again):
+    open(again, "w").close(); json.dump({"from": "2"}, open(info, "w")); sys.exit(75)
+""")
+        self.assertEqual((code, said), (0, ["1", "2"]))
+
+    def test_a_version_that_does_not_start_is_taken_back(self):
+        code, said, settings = self.restart("say('new'); import no_such_module")
+        self.assertEqual((code, said), (0, ["new", "old 2"]))
+        self.assertEqual((settings["skip_update"], settings["installed_version"]), ("2", "1"))
+        code, said, _ = self.restart("say('new'); sys.exit(1)", old="say('old'); sys.exit(1)")
+        self.assertEqual((code, said), (1, ["new", "old"]))        # both broken: no endless loop
+
+    def test_an_error_later_on_is_no_reason_to_go_back(self):
+        code, said, _ = self.restart("running(); say('new'); sys.exit(1)")
+        self.assertEqual((code, said), (1, ["new"]))
+
+    def test_install(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "vpn.py")
+            with open(script, "wb") as f:
+                f.write(b"old")
+            good = b'TOOL_VERSION = "20990101"\n'
+            for raw, ok in ((good, True), (good + b"def (", False), (b"<html>", False)):
+                with open(script, "wb") as f:
+                    f.write(b"old")
+                get = lambda url, timeout=0: b'{"tag_name": "v20990101"}' if "api.github" in url else raw
+                with mock.patch.multiple(vpn, _http_get=get, save_settings=lambda **kw: None,
+                                         running_installed=lambda: False), mock.patch.object(sys, "argv", [script]):
+                    if ok:
+                        vpn.install_update("20990101", lambda t: None)
+                    else:
+                        self.assertRaises(Exception, vpn.install_update, "20990101", lambda t: None)
+                with open(script, "rb") as f:
+                    self.assertEqual(f.read(), good if ok else b"old")
+
+    def test_a_busy_old_file_is_moved_away(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = os.path.join(d, "vpn-core.exe.old")
+            open(old, "w").close()
+            with mock.patch("os.remove", side_effect=PermissionError):
+                vpn.make_room(old)
+            self.assertEqual(len(os.listdir(d)), 1)
+            self.assertFalse(os.path.exists(old))
+
+
+class LauncherTest(unittest.TestCase):
+    """The small vpn.exe behind Win+R is kept up to date by vpn.py itself."""
+    NEW = b"MZ" + b"n" * 30_000
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.home, self.winr = os.path.join(d.name, "home"), os.path.join(d.name, "winr")
+        for path, text in ((self.home, "launch.txt"), (self.winr, "vpn.exe"), (self.winr, "vpnoff.exe")):
+            os.makedirs(path, exist_ok=True)
+            with open(os.path.join(path, text), "wb") as f:
+                f.write(b"old")
+        self.settings, self.asked = {}, []
+        patch = mock.patch.multiple(
+            vpn, tool_home=lambda: self.home, winr_dir=lambda: self.winr, running_installed=lambda: True,
+            load_settings=lambda: self.settings, save_settings=lambda **kw: self.settings.update(kw),
+            _http_get=self.get)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.answer = self.NEW
+
+    def get(self, url, timeout=0):
+        self.asked.append(url)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+    def files(self):
+        out = {}
+        for name in sorted(os.listdir(self.winr)):
+            with open(os.path.join(self.winr, name), "rb") as f:
+                out[name] = f.read()
+        return out
+
+    def test_fetched_once_from_this_version(self):
+        self.assertTrue(vpn.launcher_outdated())
+        vpn.update_launcher()
+        self.assertEqual(self.files(), {"vpn.exe": self.NEW, "vpnoff.exe": self.NEW})
+        self.assertFalse(vpn.launcher_outdated())
+        self.assertEqual(self.asked, [f"https://github.com/{vpn.UPDATE_REPO}/releases/download/"
+                                      f"v{vpn.TOOL_VERSION}/vpnlauncher.exe"])
+
+    def test_a_bad_download_changes_nothing(self):
+        for answer in (b"<html>blocked</html>" * 1000, b"MZ", OSError("offline")):
+            self.answer = answer
+            step = types.SimpleNamespace(update=lambda t: None, note=lambda *a: self.asked.append(a[0]))
+            vpn.finish_launcher(step)
+            self.assertIn("trying again", self.asked[-1])
+            self.assertEqual(self.files(), {"vpn.exe": b"old", "vpnoff.exe": b"old"})
+            self.assertTrue(vpn.launcher_outdated())
+
+    def test_only_the_installed_copy_does_it(self):
+        with mock.patch.object(vpn, "running_installed", lambda: False):
+            self.assertFalse(vpn.launcher_outdated())
+        os.remove(os.path.join(self.home, "launch.txt"))                    # set up with vpn.cmd: no launcher
+        self.assertFalse(vpn.launcher_outdated())
+
+    def test_rollback_to_an_exe_that_needs_admin(self):
+        vpn.update_launcher()
+        vpn.allow_plain_start(False)
+        self.assertTrue(vpn.launcher_outdated())                            # put right by the next newer version
+
+    def test_launcher_source_matches(self):
+        with open(os.path.join(ROOT, "launcher", "vpnlauncher.c"), encoding="utf-8") as f:
+            c = f.read()
+        self.assertIn(f'#define PLAIN_OK L"{vpn.PLAIN_OK}"', c)
+        free = set(re.findall(r'L"(\w+)"', re.search(r"NO_ADMIN\[\] = \{(.*?)\}", c).group(1)))
+        self.assertLess(free, set(vpn.MODES))
+        self.assertFalse(free & {"connect", "watch", "routes", "off", "report", "inspect"})
 
 
 class ReportTest(unittest.TestCase):

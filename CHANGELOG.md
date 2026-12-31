@@ -2,6 +2,15 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261231.4] - 2026-12-31
+- Update from the watch screen: when a new version is out, an Update line stays in the status list. `u` shows what's new, `u` again installs it and carries on in the same window. The VPN stays connected, and Windows doesn't ask for administrator rights again
+- If a new version doesn't start, the old one comes back by itself and that version isn't suggested again
+- Looks for updates at every start and every 4 hours while watching (before: at a start, once a day at most). A release is only offered once its files are there
+
+## [20261231.3] - 2026-12-31
+- No administrator question any more for `vpn config`, `update`, `rollback`, `setup`, `profile`, `install` and `help`. It stays for the commands that change routes (`vpn`, `watch`, `routes`, `off`) and those that read Ivanti's window (`report`, `inspect`)
+- `vpn update` now also updates the small Win+R launcher. This first time it happens by itself at the next start of `vpn`; no need to download vpn.exe again
+
 ## [20261231.2] - 2026-12-31
 - `vpn config` is now a list in the terminal: arrow keys to choose, Enter to change, `d` for the default. Each setting is explained, mistakes are refused before they are saved. No Notepad and no `#` lines any more (a config.txt you already have still counts)
 

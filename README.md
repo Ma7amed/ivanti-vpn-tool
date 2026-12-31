@@ -78,7 +78,7 @@ Connecting to an Ivanti (Pulse Secure) VPN that uses a one-time code usually mea
 ## Requirements
 
 - Windows 10 or 11 with **Ivanti Secure Access Client** (Pulse Secure) installed and your connection already set up
-- Administrator rights (needed to change routes — Windows will ask)
+- Administrator rights for the commands that change routes or read Ivanti's window (Windows will ask); the others start without
 - Your authenticator's **TOTP secret** (see [First run](#first-run))
 - **Python 3.9+** — *only* if you use `vpn.py`; the `vpn.exe` build needs nothing
 
@@ -94,7 +94,7 @@ What the setup puts on your PC:
 
 | | |
 |---|---|
-| `vpn.exe`, `vpnoff.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps` | a tiny launcher (35 KB) — opens the tool **straight in Windows Terminal** as administrator, no black console window |
+| `vpn.exe`, `vpnoff.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps` | a tiny launcher (35 KB) — opens the tool **straight in Windows Terminal**, no black console window; as administrator only for the commands that need it. `vpn update` keeps it up to date |
 | `%LOCALAPPDATA%\VPNTool\vpn.py` | if you have **Python 3.8+**: the tool runs with your Python — the fastest start (packages are installed once) |
 | `%LOCALAPPDATA%\VPNTool\vpn-core.exe` | if you don't have Python: a copy of `vpn.exe` |
 
@@ -134,8 +134,8 @@ The secret is stored in **Windows Credential Manager** (per user), never in a fi
 | `vpn install` | Create the `Win + R` launchers (`vpn`, `vpnoff`) | |
 | `vpn update` | Update to the latest version from GitHub | |
 | `vpn rollback` | Go back to the version before the last update | |
-| `vpn report` | Collect a bug report zip (private details removed) | |
-| `vpn inspect` | Dump the Ivanti window controls (for troubleshooting) | |
+| `vpn report` | Collect a bug report zip (private details removed) | ✔ |
+| `vpn inspect` | Dump the Ivanti window controls (for troubleshooting) | ✔ |
 | `vpn help` | Show the command list | |
 
 All commands work from `Win + R`, `cmd` and PowerShell.
@@ -143,7 +143,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-  VPN TOOL   v20261231.2
+  VPN TOOL   v20261231.4
              connect + split-tunnel
              github.com/Ma7amed/ivanti-vpn-tool
   ───────────────────────────────────────────────────────────
@@ -161,7 +161,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
   esc to stop · r to redraw · t to change colour · c for a new session
 ```
 
-`Esc` stops · `R` redraws · `T` changes the colour · `C` twice gets a new session · the window title shows the state too.
+`Esc` stops · `R` redraws · `T` changes the colour · `C` twice gets a new session · `U` twice installs an update (when there is one) · the window title shows the state too.
 
 ## How it works
 
@@ -209,7 +209,7 @@ Per-user choices (selected connection, *keep watching* answer) live in `%APPDATA
 vpn update
 ```
 
-Downloads the latest `vpn.py` (or `vpn.exe`) from this repository, shows what changed and keeps the previous version as `vpn.py.bak`. Prefer downloading by hand? Run the new `vpn.exe` once — it offers to replace your Win+R copy. Normal runs also check once a day and show a hint when an update is available.
+Downloads the latest `vpn.py` (or `vpn.exe`) from this repository, shows what changed and keeps the previous version as `vpn.py.bak`. Prefer downloading by hand? Run the new `vpn.exe` once — it offers to replace your Win+R copy. The tool looks for updates at every start and every 4 hours while watching. When one is out, the watch screen has an **Update** line: press `U` to see what's new and `U` again to install it — same window, the VPN stays connected.
 
 Problems after an update? `vpn rollback` brings the previous version back, and that update isn't suggested again.
 

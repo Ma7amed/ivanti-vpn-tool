@@ -49,7 +49,8 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261231.2"
+TOOL_VERSION = "20261231.4"
+LAUNCHER_VERSION = 2         # raise it when launcher/vpnlauncher.c changes: installed copies then fetch it
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -62,7 +63,7 @@ def ver_key(v: str):
 # --- updates from GitHub
 UPDATE_REPO = "Ma7amed/ivanti-vpn-tool"     # owner/repo on GitHub
 UPDATE_BRANCH = "main"
-UPDATE_CHECK_HOURS = 24     # normal runs check for a newer version at most this often (0 = never)
+UPDATE_CHECK_HOURS = 4      # look for a newer version at every start, and this often while watching (0 = never)
 
 # =============================================================== settings ===
 # Don't edit these here: "vpn update" replaces this file. Use  vpn config  instead (see OPTIONS).
@@ -352,6 +353,7 @@ class Dash:
         self.act = None                    # {"verb", "detail", "t0", "row"} while a step runs
         self.idle = ""                     # set while watching
         self.bottom = None                 # footer override (questions, countdowns)
+        self.panel = None                  # (title, lines) shown instead of "recent"
         self.flash = None                  # (text, until) - a short confirmation in the footer
         self.paused = False
         self.tick = 0
@@ -389,7 +391,8 @@ class Dash:
         if self.idle:
             if self.flash and time.time() < self.flash[1]:
                 return f"  {self.flash[0]}"
-            return f"  {fg(GREY)}esc to stop · r to redraw · t to change colour · c for a new session{RESET}"
+            new = f"{fg(ACCENT)}u to update{RESET}{fg(GREY)} · " if UPDATE.ver else ""
+            return f"  {new}{fg(GREY)}esc to stop · r to redraw · t to change colour · c for a new session{RESET}"
         return ""
 
     def _row_line(self, branch, label, width, measure=False):
@@ -452,8 +455,14 @@ class Dash:
             lines.append(self._row_line("└" if k == len(labels) - 1 else "├", label, width))
 
         # ---- recent tree: grey, red dot = failure, the newest in white
-        lines += ["", f"  {fg(GREY)}recent{RESET}"]
+        panel = self.panel
+        lines += ["", f"  {fg(GREY)}{panel[0] if panel else 'recent'}{RESET}"]
         room = h - len(lines) - 2
+        if panel:
+            for k, x in enumerate(panel[1]):
+                lines.append(f"  {fg(GREY)}{'└' if k == len(panel[1]) - 1 else '├'}{RESET} "
+                             + textwrap.shorten(x, w - 6, placeholder=" …"))
+            room = 0
         twidth = max(20, w - 1 - 16)
         shown = list(self.events)[-max(room, 0):] if room > 0 else []
         ev = []
@@ -468,7 +477,7 @@ class Dash:
                 ev.append(f"  {fg(GREY)}{br} {t}{RESET}  {dot}●{RESET} {tc}{part}{RESET}" if k == 0
                           else f"  {fg(GREY)}{br}{RESET} {' ' * 8}    {tc}{part}{RESET}")
         ev = ev[-room:] if room > 0 else []
-        lines += ev if ev else ([f"  {fg(GREY)}└ nothing yet{RESET}"] if room > 0 else [])
+        lines += ev if ev or panel else ([f"  {fg(GREY)}└ nothing yet{RESET}"] if room > 0 else [])
         lines = lines[: h - 1]
         while len(lines) < h - 1:
             lines.append("")
@@ -695,6 +704,7 @@ def screen_locked() -> bool:
 
 
 WATCHING = False                    # True inside watch mode: never stop to ask questions
+RESUME = {}                         # after an update from watch mode: what the old version was doing
 STATS = {"tokens_sent": 0}        # every TOTP code typed into Ivanti this run
 
 
@@ -1137,8 +1147,35 @@ def watch_loop(nif):
         say(f"{time.strftime('%H:%M:%S')}  {text}", WHITE, color)
         out()
 
-    ses = SessionTimer()
-    if tunnel_adapter():
+    def update_now():
+        """u pressed twice: install it and carry on in the new version. Returns only if that failed."""
+        ver = UPDATE.ver
+        log(f"updating to v{ver} (you pressed u)")
+
+        def show(text):
+            if DASH:
+                DASH.act = {"verb": "Updating", "detail": text, "row": "Update", "t0": t0}
+        t0 = time.perf_counter()
+        try:
+            install_update(ver, show)
+        except Exception as e:
+            if DASH:
+                DASH.act = None
+            event(f"couldn't update: {update_problem(e)} - still on v{TOOL_VERSION}", RED)
+            return
+        show("restarting in this window")
+        continue_in_new_version({"from": TOOL_VERSION, "to": ver, "up_since": up_since, "reconnects": reconnects,
+                                 "end": ses.end, "approx": ses.approx})
+
+    ses, ask_update = SessionTimer(), 0.0
+    if RESUME:
+        up_since, reconnects = RESUME.get("up_since", up_since), RESUME.get("reconnects", 0)
+        event(f"v{RESUME['failed']} didn't start - back on v{TOOL_VERSION}, still watching" if RESUME.get("failed")
+              else f"Updated v{RESUME.get('from')} → v{TOOL_VERSION} · still watching",
+              RED if RESUME.get("failed") else GREEN)
+    if RESUME.get("end", 0) and RESUME["end"] > time.time() and tunnel_adapter():
+        ses.end, ses.approx = RESUME["end"], RESUME.get("approx", False)          # nothing to ask Ivanti
+    elif tunnel_adapter():
         ses.connected(STATS.get("session_start"))
 
     while True:
@@ -1151,6 +1188,29 @@ def watch_loop(nif):
                 DASH.idle = ""
             return True
         key = msvcrt.getwch().lower() if (msvcrt and msvcrt.kbhit()) else ""
+        UPDATE.tick()
+        if UPDATE.ver and DASH and not DASH.act:
+            DASH.set_row("Update", ACCENT, f"v{UPDATE.ver} is out · press u")
+        if ask_update and (key in ("u", "\x1b", "n") or time.time() > ask_update or state != "connected"):
+            yes, ask_update = key == "u" and state == "connected", 0.0
+            if DASH:
+                DASH.panel = DASH.bottom = None
+            if yes:
+                update_now()
+                next_check = time.time()
+            key = ""                                     # this esc means "later", not "stop"
+        elif key == "u" and UPDATE.ver:
+            if state == "connected":
+                ask_update = time.time() + 60
+                q = f"Update to v{UPDATE.ver} now? The VPN stays connected"
+                if DASH:
+                    DASH.panel = (f"new in v{UPDATE.ver}", UPDATE.notes or ["see CHANGELOG on GitHub"])
+                    DASH.bottom = f"  {fg(ACCENT)}?{RESET} {q} {fg(GREY)}· u yes · esc later{RESET}"
+                else:
+                    event(f"{q} · u yes · esc later")
+            elif DASH:
+                DASH.flash = (f"{fg(YELLOW)}●{RESET} not while the VPN is down - press u once it's connected",
+                              time.time() + 4)
         if key == "r" and DASH:
             DASH.redraw()
         if key == "t" and DASH:
@@ -1389,7 +1449,10 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
     if not DASH:
         out()
     kept = False
-    if ok and watch_nif is not None and (watch or ask_watch()):
+    watching = ok and watch_nif is not None and (watch or ask_watch())
+    if UPDATE.ver and not watching:
+        say(f"Update available: v{UPDATE.ver} - run  vpn update", WHITE, ACCENT)
+    if watching:
         if watch_loop(watch_nif) is False:
             ok, kept = False, True                    # gave up: stay open so you can read why
         took = time.perf_counter() - started
@@ -1921,10 +1984,13 @@ def load_settings():
         return {}
 
 
+SAVING = threading.Lock()
+
+
 def save_settings(**kw):
-    data = load_settings()
-    data.update(kw)
-    with contextlib.suppress(OSError):
+    with SAVING, contextlib.suppress(OSError):           # one thread at a time
+        data = load_settings()
+        data.update(kw)
         os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
         tmp = f"{SETTINGS_FILE}.{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -3837,14 +3903,16 @@ def _http_get(url, timeout=8) -> bytes:
         return r.read()
 
 
-def remote_version(with_script=False):
+def remote_version(with_script=False, complete=False):
     """(version, vpn.py bytes or None) of the latest GitHub RELEASE - not the branch,
-    so unfinished work pushed to main never reaches anyone."""
+    so unfinished work pushed to main never reaches anyone. complete: only if its files are there."""
     info = json.loads(_http_get(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"))
     tag = info["tag_name"]
     ver = tag.lstrip("vV")
     if not re.fullmatch(r"\d+(?:\.\d+)?", ver):
         raise ValueError(f"unexpected release tag {tag}")
+    if complete and not {"vpn.py", "vpn.exe"} <= {a.get("name") for a in info.get("assets", [])}:
+        raise ValueError(f"v{ver} is still being built")
     if not with_script:
         return ver, None
     raw = _http_get(f"https://github.com/{UPDATE_REPO}/releases/download/{tag}/vpn.py", timeout=60)
@@ -3877,85 +3945,242 @@ def update_wanted(ver, settings) -> bool:
     return bool(ver) and ver_key(ver) > ver_key(TOOL_VERSION) and ver != settings.get("skip_update")
 
 
-def background_update_check():
-    """Quietly check once a day; show a hint if a newer version exists."""
-    if not UPDATE_CHECK_HOURS or not UPDATE_REPO:
-        return
-    st = load_settings()
-    if time.time() - st.get("update_checked", 0) < UPDATE_CHECK_HOURS * 3600:
-        newer = st.get("update_available")
-        if update_wanted(newer, st):
-            say(f"Update available: v{newer} - run  vpn update", WHITE, ACCENT)
+def first_sentence(text) -> str:
+    text = re.sub(r"\*\*|`", "", text)
+    return re.split(r"(?<=[^.]{12})[.:] ", text, maxsplit=1)[0].rstrip(".")
+
+
+class Updates:
+    """Looks for a newer release in the background: at the start and every few hours while watching."""
+
+    def __init__(self):
+        self.ver, self.notes, self.next, self.busy = None, [], 0.0, False
+
+    def tick(self):
+        if UPDATE_CHECK_HOURS and UPDATE_REPO and not self.busy and time.time() >= self.next:
+            self.next = time.time() + UPDATE_CHECK_HOURS * 3600
+            self.busy = True
+            threading.Thread(target=self.check, daemon=True).start()
+
+    def check(self):
+        try:
+            ver, _ = remote_version(complete=True)
+            save_settings(update_checked=time.time(), update_available=ver)
+            if ver != self.ver and update_wanted(ver, load_settings()):
+                self.notes = [first_sentence(x) for x in changes_since(TOOL_VERSION, ver)[:6]]
+                self.ver = ver                           # last: from now on it's shown
+                log(f"update available: v{ver}")
+        except Exception as e:                           # offline, or just being built: soon again
+            log(f"no update check: {type(e).__name__}: {e}")
+            self.next = min(self.next, time.time() + 1800)
+        finally:
+            self.busy = False
+
+
+UPDATE = Updates()
+
+
+def update_problem(e) -> str:
+    if "404" in str(e):
+        return "its files aren't ready yet (still building), try again in a few minutes"
+    return f"{type(e).__name__}: {e}"
+
+
+def make_room(path):
+    """Free the name `path`. If that program is still running, it can only be renamed."""
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            os.replace(path, f"{path}.{int(time.time() * 1000)}")
+
+
+def install_update(ver, show):
+    """Download release `ver` and put it in place of this program. The previous one is kept for
+    vpn rollback. Raises if anything is wrong; then nothing has changed."""
+    if FROZEN:
+        show(f"downloading vpn.exe v{ver}")
+        new = _http_get(f"https://github.com/{UPDATE_REPO}/releases/download/v{ver}/vpn.exe", timeout=180)
+        if len(new) < 1_000_000 or new[:2] != b"MZ":            # sanity: a real Windows exe
+            raise ValueError("the download doesn't look like vpn.exe")
+        exe = sys.executable
+        with open(exe + ".new", "wb") as f:
+            f.write(new)
+        make_room(exe + ".old")
+        os.replace(exe, exe + ".old")               # a running exe can be renamed, not overwritten
+        try:
+            os.replace(exe + ".new", exe)
+        except OSError:
+            os.replace(exe + ".old", exe)           # put it back: never leave nothing behind
+            raise
+    else:
+        show(f"downloading vpn.py v{ver}")
+        got, raw = remote_version(with_script=True)
+        if got != ver:
+            raise ValueError(f"v{got} came out meanwhile")
+        compile(raw, "vpn.py", "exec")              # never install a broken download
+        script = os.path.abspath(sys.argv[0])
+        with open(script + ".new", "wb") as f:
+            f.write(raw)
+        with open(script, "rb") as cur, open(script + ".bak", "wb") as bak:
+            bak.write(cur.read())
+        os.replace(script + ".new", script)
+    save_settings(previous_version=TOOL_VERSION, skip_update=None)
+    if running_installed():
+        save_settings(installed_version=ver)
+
+
+# ---- after u in watch mode: carry on in the new version, in the same window.
+# The window belongs to the first process: when that one ends, Windows Terminal closes the tab. So it
+# stays (doing nothing) and runs the new version inside; that one asks for a restart with RESTART_CODE.
+# restart.json tells the new version what was going on. It deletes the file once it is up and running;
+# if it ends with an error before that, the old version is put back.
+RESTART_CODE = 75
+RESTART_FILE = os.path.join(os.path.dirname(SETTINGS_FILE), "restart.json")
+CHILD_ENV = "VPNTOOL_CHILD"
+CHILD = bool(os.environ.pop(CHILD_ENV, None))            # popped: Ivanti and others don't inherit it
+
+
+def own_command(*args):
+    return ([sys.executable] if FROZEN else
+            [sys.executable.replace("pythonw.exe", "python.exe"), os.path.abspath(sys.argv[0])]) + list(args)
+
+
+def read_restart():
+    try:
+        with open(RESTART_FILE, encoding="utf-8") as f:
+            return dict(json.load(f))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_restart(info):
+    with open(RESTART_FILE, "w", encoding="utf-8") as f:
+        json.dump(info, f)
+
+
+def new_version_runs():
+    """The new version got this far: no way back needed. Its first act is to learn what was going on."""
+    if CHILD:
+        RESUME.update(read_restart())
+        with contextlib.suppress(OSError):
+            os.remove(RESTART_FILE)
+
+
+def continue_in_new_version(info):
+    with contextlib.suppress(OSError):               # without it: a normal start, just less to tell
+        write_restart(info)
+    stop_dash()
+    ONE.release()
+    if CHILD:
+        os._exit(RESTART_CODE)
+    code = run_new_version()
+    out(CURSOR_SHOW if VT else "", end="")
+    taskbar("off")
+    os._exit(code if 0 <= code < 256 else 1)
+
+
+def run_new_version() -> int:
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)         # Ctrl+C is for the one inside
+    while True:
+        code = subprocess.call(own_command("watch"), env={**clean_env(), CHILD_ENV: "1"})
+        if code == RESTART_CODE:
+            continue                                     # updated again
+        info = read_restart()
+        if code == 0 or not info or info.get("failed"):
+            with contextlib.suppress(OSError):
+                os.remove(RESTART_FILE)
+            return code
+        log(f"v{info.get('to')} didn't start (code {code}) - going back to v{info.get('from')}")
+        me = own_command()[-1]
+        try:
+            swap_files(me, me + (".old" if FROZEN else ".bak"))
+        except OSError as e:
+            log(f"couldn't go back: {e}")
+            return code
+        save_settings(skip_update=info.get("to"), previous_version=info.get("to"),
+                      **({"installed_version": info.get("from")} if running_installed() else {}))
+        write_restart({**info, "failed": info.get("to")})
+
+
+def launcher_outdated() -> bool:
+    """Is Win+R's small vpn.exe (not this program) older than this version wants?"""
+    return (running_installed() and os.path.exists(os.path.join(tool_home(), "launch.txt"))
+            and os.path.exists(os.path.join(winr_dir(), "vpn.exe"))
+            and (load_settings().get("launcher_version") != LAUNCHER_VERSION
+                 or not os.path.exists(os.path.join(tool_home(), PLAIN_OK))))
+
+
+def update_launcher() -> bool:
+    """Bring it up to date: from inside vpn-core.exe, or from this version's release on GitHub."""
+    mine = bundled("vpnlauncher.exe")
+    if mine:
+        with open(mine, "rb") as f:
+            new = f.read()
+    else:
+        new = _http_get(f"https://github.com/{UPDATE_REPO}/releases/download/v{TOOL_VERSION}/vpnlauncher.exe",
+                        timeout=60)
+    if new[:2] != b"MZ" or not 5_000 < len(new) < 1_000_000:
+        raise ValueError("the download doesn't look like the launcher")
+    for name in ("vpn.exe", "vpnoff.exe"):
+        dest = os.path.join(winr_dir(), name)
+        with open(dest + ".new", "wb") as f:
+            f.write(new)
+        try:
+            os.replace(dest + ".new", dest)
+        except PermissionError:                          # running right now: it can be renamed
+            with contextlib.suppress(OSError):
+                os.remove(dest + ".old")
+            os.replace(dest, dest + ".old")
+            os.replace(dest + ".new", dest)
+    allow_plain_start()
+    save_settings(launcher_version=LAUNCHER_VERSION)
+    log(f"Win+R launcher updated (version {LAUNCHER_VERSION})")
+    return True
+
+
+PLAIN_OK = "no-admin-ok.txt"                             # the same name as in vpnlauncher.c
+
+
+def allow_plain_start(ok=True):
+    """Tell the launcher whether the installed program can start without administrator rights."""
+    path = os.path.join(tool_home(), PLAIN_OK)
+    if ok:
+        with open(path, "w", encoding="ascii") as f:
+            f.write("Tells the Win+R launcher that this version can start without administrator rights.\n")
+    else:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def background_launcher_update():
+    """After an update: the launcher too. If it fails (offline ...), the next start tries again."""
+    if not launcher_outdated():
         return
 
     def work():
-        with contextlib.suppress(Exception):
-            ver, _ = remote_version()
-            save_settings(update_checked=time.time(), update_available=ver)
-            if update_wanted(ver, st):
-                say(f"Update available: v{ver} - run  vpn update", WHITE, ACCENT)
+        try:
+            update_launcher()
+        except Exception as e:
+            log(f"Win+R launcher not updated yet: {type(e).__name__}: {e}")
     threading.Thread(target=work, daemon=True).start()
+
+
+def finish_launcher(s):
+    """vpn update, when this version is the latest: the launcher may still be missing."""
+    if not launcher_outdated():
+        return
+    s.update("updating the Win+R launcher")
+    try:
+        update_launcher()
+        s.note("Win+R launcher updated")
+    except Exception as e:
+        s.note(f"couldn't update the Win+R launcher ({type(e).__name__}) - trying again at the next start", YELLOW)
 
 
 def mode_update():
     s = Step("Update", UPDATE_REPO, "Checking")
-    if FROZEN:
-        try:
-            s.update("checking the latest version")
-            ver, _ = remote_version()
-        except Exception as e:
-            s.fail(f"can't reach GitHub ({type(e).__name__}) - behind a proxy or offline?")
-            out()
-            return
-        save_settings(update_checked=time.time(), update_available=ver)
-        if ver_key(ver) <= ver_key(TOOL_VERSION):
-            s.ok(f"you have the latest version (v{TOOL_VERSION})")
-            out()
-            return
-        url = f"https://github.com/{UPDATE_REPO}/releases/download/v{ver}/vpn.exe"
-        try:
-            s.update(f"downloading vpn.exe v{ver}")
-            new = _http_get(url, timeout=180)
-        except Exception as e:
-            if "404" in str(e):
-                s.warn(f"v{ver} is out, but its vpn.exe isn't ready yet (still building) - "
-                       "try again in a few minutes")
-            else:
-                s.fail(f"download failed: {e}")
-            out()
-            return
-        if len(new) < 1_000_000 or new[:2] != b"MZ":            # sanity: a real Windows exe
-            s.fail("the download doesn't look like vpn.exe - nothing changed")
-            out()
-            return
-        try:
-            exe = sys.executable
-            old = exe + ".old"
-            with contextlib.suppress(OSError):
-                os.remove(old)
-            os.replace(exe, old)                    # a running exe can be renamed, not overwritten
-            with open(exe, "wb") as f:
-                f.write(new)
-        except Exception as e:
-            s.fail(f"update failed: {e}")
-            out()
-            return
-        for line in changes_since(TOOL_VERSION, ver)[:12]:
-            s.note(line)
-        save_settings(previous_version=TOOL_VERSION, skip_update=None)
-        if running_installed():
-            save_settings(installed_version=ver)
-        s.note("problems with it?  vpn rollback  brings this one back")
-        s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version kept as vpn.exe.old")
-        out()
-        # old-style install (the big exe sits in WindowsApps): let the new version switch
-        # Win+R to the small launcher, so it opens straight in Windows Terminal
-        if os.path.dirname(os.path.abspath(sys.executable)).lower() == winr_dir().lower() and \
-                not os.path.exists(os.path.join(tool_home(), "launch.txt")):
-            say("Switching Win+R to the new fast launcher…", GREY, ACCENT)
-            with contextlib.suppress(Exception):
-                subprocess.run([sys.executable, "install"], env=clean_env())
-        return
     try:
         s.update("checking the latest release")
         ver, _ = remote_version()
@@ -3965,38 +4190,28 @@ def mode_update():
         return
     save_settings(update_checked=time.time(), update_available=ver)
     if ver_key(ver) <= ver_key(TOOL_VERSION):
+        finish_launcher(s)
         s.ok(f"you have the latest version (v{TOOL_VERSION})")
         out()
         return
     try:
-        s.update(f"downloading vpn.py v{ver}")
-        ver, raw = remote_version(with_script=True)
+        install_update(ver, s.update)
     except Exception as e:
-        if "404" in str(e):
-            s.warn(f"v{ver} is out, but its files aren't ready yet (still building) - "
-                   "try again in a few minutes")
-        else:
-            s.fail(f"download failed: {e}")
-        out()
-        return
-    script = os.path.abspath(sys.argv[0])
-    try:
-        compile(raw, "vpn.py", "exec")              # never install a broken download
-        shutil.copy2(script, script + ".bak")
-        with open(script, "wb") as f:
-            f.write(raw)
-    except Exception as e:
-        s.fail(f"update failed: {e} - nothing changed")
+        (s.warn if "404" in str(e) else s.fail)(f"not updated to v{ver}: {update_problem(e)}")
         out()
         return
     for line in changes_since(TOOL_VERSION, ver)[:12]:
         s.note(line)
-    save_settings(previous_version=TOOL_VERSION, skip_update=None)
-    if running_installed():
-        save_settings(installed_version=ver)
     s.note("problems with it?  vpn rollback  brings this one back")
-    s.ok(f"updated v{TOOL_VERSION} → v{ver} · previous version saved as vpn.py.bak")
+    s.ok(f"updated v{TOOL_VERSION} → v{ver}")
     out()
+    # old-style install (the big exe sits in WindowsApps): let the new version switch
+    # Win+R to the small launcher, so it opens straight in Windows Terminal
+    if FROZEN and os.path.dirname(os.path.abspath(sys.executable)).lower() == winr_dir().lower() and \
+            not os.path.exists(os.path.join(tool_home(), "launch.txt")):
+        say("Switching Win+R to the new fast launcher…", GREY, ACCENT)
+        with contextlib.suppress(Exception):
+            subprocess.run([sys.executable, "install"], env=clean_env())
 
 
 # ================================================================= modes ===
@@ -4077,12 +4292,13 @@ def mode_connect(routes_only=False, watch=False):
         only_one()
     t0 = time.perf_counter()
     start_dash(MODES["routes" if routes_only else "watch" if watch else "connect"])
-    background_update_check()
+    UPDATE.tick()
     log(f"===== vpn {'routes' if routes_only else 'watch' if watch else 'connect'} started =====")
     for problem in CONFIG_PROBLEMS:
         say(f"config.txt {problem} - fix it with  vpn config", WHITE, YELLOW)
     if not routes_only and not ensure_packages(["pywinauto", "pyotp", "keyring"]):
         finish(False, t0, "Missing Python packages.")
+    new_version_runs()
     if not routes_only:
         ensure_secret()
     pre = None
@@ -4488,6 +4704,8 @@ def mode_rollback():
         except OSError as e:
             s.fail(f"couldn't swap the files: {e} - nothing changed")
         else:
+            if FROZEN and running_installed() and ver_key(ver) < ver_key("20261231.3"):
+                allow_plain_start(False)             # that one can only run as administrator
             save_settings(previous_version=TOOL_VERSION, skip_update=TOOL_VERSION,
                           **({"installed_version": ver} if ver and running_installed() else {}))
             s.note(f"v{TOOL_VERSION} is kept too, and won't be suggested again until a newer one is out")
@@ -4619,7 +4837,10 @@ def mode_config():
 def mode_profile():
     s = Step("Profile", "choose", "Choosing")
     profile, names = pick_profile(s, force=True)
-    if not names:
+    if not names and not is_admin():
+        s.skip("Ivanti's connection list needs administrator rights")
+        need_admin()
+    elif not names:
         s.fail("couldn't read Ivanti's connection list")
     else:
         s.ok(f"{profile} will be used by default")
@@ -4741,7 +4962,8 @@ def install_fast(s, target):
         with contextlib.suppress(OSError):
             os.remove(os.path.join(target, name))
     s.note("vpn.exe, vpnoff.exe  →  Win+R launcher (opens Windows Terminal directly)")
-    save_settings(installed_version=TOOL_VERSION, install_kind=kind)
+    allow_plain_start()
+    save_settings(installed_version=TOOL_VERSION, install_kind=kind, launcher_version=LAUNCHER_VERSION)
     return True
 
 
@@ -4952,10 +5174,12 @@ def reset_frozen_env():
 
 
 def maybe_move_to_terminal(mode):
-    """vpn.exe is started elevated, and Windows always puts elevated programs in the old
-    console (small font, white title bar, scrollbar). If this console was opened just for us
-    (Win+R / double-click - not a cmd window you were using), reopen in Windows Terminal.
-    We're already admin, so Windows Terminal starts as admin too: no second prompt."""
+    """Windows puts elevated programs in the old console (small font, white title bar, scrollbar).
+    If this console was opened just for us (Win+R / double-click - not a cmd window you were
+    using), reopen in Windows Terminal. We're already admin, so Windows Terminal starts as admin
+    too: no second prompt. Not admin yet: need_admin() opens Windows Terminal itself."""
+    if not is_admin() or CHILD:
+        return
     if os.name != "nt" or not PREFER_WINDOWS_TERMINAL or os.environ.get("WT_SESSION"):
         return
     if mode not in ("connect", "watch", "routes", "off"):
@@ -5001,6 +5225,12 @@ def main():
 
     with contextlib.suppress(Exception):
         note_installed_version()
+        if FROZEN:
+            for f in glob.glob(glob.escape(sys.executable) + ".old.*"):       # see make_room()
+                with contextlib.suppress(OSError):
+                    os.remove(f)
+        if mode != "update":                             # that one does it itself, and waits for it
+            background_launcher_update()
     maybe_move_to_terminal(mode)
     apply_config()
     apply_saved_accent()
