@@ -59,6 +59,7 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           name: VPN Tool ${{ github.ref_name }}
+          prerelease: ${{ github.event.release.prerelease }}      # a test version stays one (see release.py)
           body_path: notes.md
           files: |
             dist/vpn.exe

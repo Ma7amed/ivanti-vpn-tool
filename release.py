@@ -3,12 +3,16 @@
     python release.py              newest ivanti-vpn-tool*.zip from Downloads
     python release.py some.zip     this one
     python release.py --yes        never ask
+    python release.py --promote [version]     give the newest (or that) test version to everyone (promote.bat)
 
 Unpacks the zip over this folder, runs the tests, commits, pushes, waits for the tests on GitHub,
 creates the release and waits until vpn.exe is attached. It goes on by itself as long as the tests
 succeed. It only asks when this folder has changes of its own: they would be overwritten or published.
+New versions are published as test versions (pre-releases): only those with "test versions = yes" in
+vpn config get them, until you promote one.
 Stops at the first problem; run it again to continue where it stopped. If the version is already released, it only commits and pushes.
 """
+import calendar
 import json
 import os
 import re
@@ -42,9 +46,9 @@ def run(*cmd, check=True, show=False):
     return (r.stdout or "").strip() if check else r.returncode
 
 
-def ask(question, yes):
+def ask(question, yes, no="stopped - nothing was published"):
     if not yes and input(f"\n  ? {question} (Y/n) ").strip().lower() not in ("", "y", "yes"):
-        stop("stopped - nothing was published")
+        stop(no)
 
 
 def version_in(text):
@@ -81,9 +85,59 @@ def unpack(path):
     return new
 
 
-def changes(version):
+def releases():
+    """(published releases, newest first; the one users get). [{"v": "20261231.5", "pre": True, ...}]"""
+    raw = json.loads(run("gh", "api", "repos/{owner}/{repo}/releases?per_page=100"))
+    found = [{"v": r["tag_name"][1:], "pre": r["prerelease"], "at": r["published_at"],
+              "files": {a["name"] for a in r["assets"]}}
+             for r in raw if not r["draft"] and re.fullmatch(r"v\d+(\.\d+)?", r["tag_name"])]
+    found.sort(key=lambda r: ver_key(r["v"]), reverse=True)
+    users = json.loads(run("gh", "api", "repos/{owner}/{repo}/releases/latest"))["tag_name"][1:]
+    return found, users
+
+
+def ago(stamp):
+    hours = (time.time() - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))) / 3600
+    return f"{hours * 60:.0f} minutes ago" if hours < 1 else f"{hours:.0f} hours ago" if hours < 48 else f"{hours / 24:.0f} days ago"
+
+
+def users_line():
+    """After a release: how far behind is everyone else?"""
+    found, users = releases()
+    behind = sum(ver_key(r["v"]) > ver_key(users) for r in found)
+    return (f"users are on v{users}, {behind} version{'s' if behind != 1 else ''} behind"
+            " - promote.bat gives them the newest" if behind else f"users are on v{users} too")
+
+
+def promote(version, yes):
+    """Turn a test version into the one everybody gets. Nothing is built or uploaded again."""
+    found, users = releases()
+    print(f"\n  Users are on  v{users}")
+    pick = next((r for r in found if r["v"] == version), None) if version else found[0]
+    if not pick:
+        stop(f"there is no release v{version}")
+    if ver_key(pick["v"]) <= ver_key(users):
+        stop(f"v{pick['v']} isn't newer than what users have - nothing to promote")
+    missing = {"vpn.exe", "vpn.py", "vpnlauncher.exe"} - pick["files"]
+    if missing:
+        stop(f"v{pick['v']} isn't complete ({', '.join(sorted(missing))} missing) - is it still being built?")
+    tag = f"v{pick['v']}"
+    print(f"  Test version  {tag}   (published {ago(pick['at'])})")
+    run("git", "fetch", "-q", "--tags")
+    log = run("git", "show", f"{tag}:CHANGELOG.md")
+    versions = [v for v in re.findall(r"^## \[([\d.]+)\]", log, re.M) if ver_key(users) < ver_key(v) <= ver_key(pick["v"])]
+    news = [x for v in versions for x in changes(v, log)]
+    print("\n  They will get:\n" + "\n".join(f"    - {x}" for x in news))
+    ask(f"Give {tag} to everyone?", yes, "stopped - nothing changed")
+    run("gh", "release", "edit", tag, "--prerelease=false", "--latest", "--notes", "\n".join(f"- {x}" for x in news))
+    if releases()[1] != pick["v"]:
+        stop("GitHub still shows another version as the latest - look at the Releases page")
+    say(f"done - users get {tag} with  u  or  vpn update")
+
+
+def changes(version, text=None):
     """The CHANGELOG lines of this version."""
-    text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    text = text or (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
     m = re.search(rf"^## \[{re.escape(version)}\].*?$(.*?)(?=^## \[|\Z)", text, re.M | re.S)
     return [x[2:].strip() for x in m.group(1).splitlines() if x.startswith("- ")] if m else []
 
@@ -105,9 +159,11 @@ def wait_for_run(workflow, matches, what):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--yes"]
+    args = [a for a in sys.argv[1:] if a not in ("--yes", "--promote")]
     yes = "--yes" in sys.argv
     run("gh", "auth", "status")
+    if "--promote" in sys.argv:
+        return promote(args[0].lstrip("v") if args else None, yes)
     if run("git", "branch", "--show-current") != "main":
         stop("this folder isn't on the main branch")
     path = Path(args[0]) if args else newest_zip()
@@ -133,7 +189,7 @@ def main():
     print(f"\n  {tag}" + ("  (already released: this only updates the files on GitHub)" if released else ""))
     print("\n".join(f"    - {x}" for x in news))
     print("\n" + (stat or "  nothing new to commit"))
-    say("tests passed - " + ("pushing to GitHub" if released else f"publishing {tag}"))
+    say("tests passed - " + ("pushing to GitHub" if released else f"publishing {tag} as a test version"))
 
     if stat:
         title = re.sub(r"[*`]", "", news[0]) if news and not released else "update files"
@@ -145,9 +201,11 @@ def main():
     if released:
         say("done - the files on GitHub are up to date")
         return
-    run("gh", "release", "create", tag, "--target", "main", "--title", f"VPN Tool {tag}", "--notes", "See CHANGELOG")
+    run("gh", "release", "create", tag, "--target", "main", "--title", f"VPN Tool {tag}", "--notes", "See CHANGELOG",
+        "--prerelease")
     wait_for_run("release.yml", lambda r: r["headBranch"] == tag, "the build of vpn.exe")
-    say(f"{tag} is published - get it with  vpn update")
+    say(f"{tag} is published as a test version - get it with  u  or  vpn update")
+    say(users_line())
 
 
 if __name__ == "__main__":

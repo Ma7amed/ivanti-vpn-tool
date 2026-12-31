@@ -2,6 +2,10 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261231.6] - 2026-12-31
+- Fewer updates: new versions are first published as test versions, and offered to everyone only once they have proved themselves. `vpn config` > test versions = yes gets them all at once
+- An update no longer fails when a virus scanner or OneDrive has the new file open for a moment
+
 ## [20261231.5] - 2026-12-31
 - A mistyped command no longer asks for administrator rights, and the help says which command it didn't know
 

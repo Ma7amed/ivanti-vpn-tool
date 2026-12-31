@@ -49,7 +49,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261231.5"
+TOOL_VERSION = "20261231.6"
 LAUNCHER_VERSION = 3         # raise it when launcher/vpnlauncher.c changes: installed copies then fetch it
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
@@ -113,6 +113,7 @@ SETTINGS_FILE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")),
 CONFIG_FILE = os.path.join(os.path.dirname(SETTINGS_FILE), "config.txt")     # yours: vpn config
 FROZEN = getattr(sys, "frozen", False)          # True when running as the built vpn.exe
 PACKAGES = {"pywinauto": "pywinauto", "pyotp": "pyotp", "keyring": "keyring"}   # module -> pip name
+TEST_VERSIONS = False       # also offer releases that are still being tested (pre-releases on GitHub)
 PROXY = ""                  # e.g. "http://proxy.company.com:8080" - for pip and GitHub, not for the VPN
 PIP_EXTRA_ARGS = []         # e.g. ["--proxy", "http://proxy.company.com:8080"]
 ON_EXISTING_SESSION = "replace"   # "Session already running" window: "replace" = Connect, "keep" = Cancel
@@ -1976,6 +1977,19 @@ def ivanti_profiles():
     return []
 
 
+def move_file(src, dst, patience=3.0):
+    """os.replace, but patient: virus scanners and OneDrive open a new file for a moment, and
+    Windows says "access denied" meanwhile."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+        time.sleep(0.05)
+
+
 def load_settings():
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
@@ -1995,15 +2009,11 @@ def save_settings(**kw):
         tmp = f"{SETTINGS_FILE}.{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        for k in range(10):                              # in one go: nobody ever reads half a file
-            try:
-                os.replace(tmp, SETTINGS_FILE)
-                break
-            except PermissionError:                      # another copy is reading it right now
-                if k == 9:
-                    os.remove(tmp)
-                    raise
-                time.sleep(0.02)
+        try:
+            move_file(tmp, SETTINGS_FILE, 1)             # in one go: nobody ever reads half a file
+        except OSError:
+            os.remove(tmp)
+            raise
 
 
 # ------------------------------------------------- your settings: config.txt ---
@@ -2072,6 +2082,9 @@ OPTIONS = [
     ("focus_guard", "FOCUS_GUARD", _opt_yes, "", "Give the keyboard back when Ivanti grabs it (yes / no)."),
     ("proxy", "PROXY", _opt_proxy, "http://proxy.company.com:8080",
      "Proxy for updates and the first-run installation. The VPN itself doesn't use it."),
+    ("test_versions", "TEST_VERSIONS", _opt_yes, "",
+     "Get every new version at once, also those still being tested (yes / no). Most people want no: "
+     "fewer updates, and only tried ones."),
 ]
 DEFAULTS = {const: globals()[const] for _, const, *_ in OPTIONS}
 CONFIG_PROBLEMS = []
@@ -2152,7 +2165,7 @@ def save_option(name, value):
     tmp = CONFIG_FILE + ".new"
     with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:
         f.write(text)
-    os.replace(tmp, CONFIG_FILE)
+    move_file(tmp, CONFIG_FILE)
 
 
 def pip_args():
@@ -3905,8 +3918,17 @@ def _http_get(url, timeout=8) -> bytes:
 
 def remote_version(with_script=False, complete=False):
     """(version, vpn.py bytes or None) of the latest GitHub RELEASE - not the branch,
-    so unfinished work pushed to main never reaches anyone. complete: only if its files are there."""
-    info = json.loads(_http_get(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"))
+    so unfinished work pushed to main never reaches anyone. complete: only if its files are there.
+    GitHub's "latest" is never a pre-release: those are only for test_versions = yes."""
+    api = f"https://api.github.com/repos/{UPDATE_REPO}/releases"
+    if TEST_VERSIONS:
+        found = [r for r in json.loads(_http_get(api + "?per_page=20"))
+                 if not r.get("draft") and re.fullmatch(r"v\d+(?:\.\d+)?", r["tag_name"])]
+        if not found:
+            raise ValueError("no release found")
+        info = max(found, key=lambda r: ver_key(r["tag_name"][1:]))
+    else:
+        info = json.loads(_http_get(api + "/latest"))
     tag = info["tag_name"]
     ver = tag.lstrip("vV")
     if not re.fullmatch(r"\d+(?:\.\d+)?", ver):
@@ -3967,7 +3989,8 @@ class Updates:
             ver, _ = remote_version(complete=True)
             save_settings(update_checked=time.time(), update_available=ver)
             if ver != self.ver and update_wanted(ver, load_settings()):
-                self.notes = [first_sentence(x) for x in changes_since(TOOL_VERSION, ver)[:6]]
+                notes = [first_sentence(x) for x in changes_since(TOOL_VERSION, ver)]
+                self.notes = notes if len(notes) <= 7 else notes[:6] + [f"and {len(notes) - 6} more"]
                 self.ver = ver                           # last: from now on it's shown
                 log(f"update available: v{ver}")
         except Exception as e:                           # offline, or just being built: soon again
@@ -3992,7 +4015,7 @@ def make_room(path):
         try:
             os.remove(path)
         except OSError:
-            os.replace(path, f"{path}.{int(time.time() * 1000)}")
+            move_file(path, f"{path}.{int(time.time() * 1000)}")
 
 
 def install_update(ver, show):
@@ -4007,11 +4030,11 @@ def install_update(ver, show):
         with open(exe + ".new", "wb") as f:
             f.write(new)
         make_room(exe + ".old")
-        os.replace(exe, exe + ".old")               # a running exe can be renamed, not overwritten
+        move_file(exe, exe + ".old")               # a running exe can be renamed, not overwritten
         try:
-            os.replace(exe + ".new", exe)
+            move_file(exe + ".new", exe)
         except OSError:
-            os.replace(exe + ".old", exe)           # put it back: never leave nothing behind
+            move_file(exe + ".old", exe)           # put it back: never leave nothing behind
             raise
     else:
         show(f"downloading vpn.py v{ver}")
@@ -4024,7 +4047,7 @@ def install_update(ver, show):
             f.write(raw)
         with open(script, "rb") as cur, open(script + ".bak", "wb") as bak:
             bak.write(cur.read())
-        os.replace(script + ".new", script)
+        move_file(script + ".new", script)
     save_settings(previous_version=TOOL_VERSION, skip_update=None)
     if running_installed():
         save_settings(installed_version=ver)
@@ -4128,12 +4151,12 @@ def update_launcher() -> bool:
         with open(dest + ".new", "wb") as f:
             f.write(new)
         try:
-            os.replace(dest + ".new", dest)
+            move_file(dest + ".new", dest, 1)
         except PermissionError:                          # running right now: it can be renamed
             with contextlib.suppress(OSError):
                 os.remove(dest + ".old")
-            os.replace(dest, dest + ".old")
-            os.replace(dest + ".new", dest)
+            move_file(dest, dest + ".old")
+            move_file(dest + ".new", dest)
     allow_plain_start()
     save_settings(launcher_version=LAUNCHER_VERSION)
     log(f"Win+R launcher updated (version {LAUNCHER_VERSION})")
@@ -4673,13 +4696,13 @@ def swap_files(a, b):
     tmp = a + ".swap"
     with contextlib.suppress(OSError):
         os.remove(tmp)
-    os.replace(a, tmp)
+    move_file(a, tmp)
     try:
-        os.replace(b, a)
+        move_file(b, a)
     except OSError:
-        os.replace(tmp, a)                       # put it back: never leave nothing behind
+        move_file(tmp, a)                       # put it back: never leave nothing behind
         raise
-    os.replace(tmp, b)
+    move_file(tmp, b)
 
 
 def mode_rollback():
@@ -4913,7 +4936,7 @@ def _replace_file(src, dest):
         with contextlib.suppress(OSError):
             os.remove(old)
         with contextlib.suppress(OSError):
-            os.replace(dest, old)
+            move_file(dest, old)
     shutil.copy2(src, dest)
 
 

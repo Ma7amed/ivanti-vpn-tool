@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -870,6 +871,41 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(any(ipaddress.ip_address("203.0.113.9") in n for n in vpn.wanted_routes()))
 
 
+class MoveFileTest(unittest.TestCase):
+    """31 Dec: a virus scanner had the new file open -> 'Access is denied'."""
+
+    def test_tries_again(self):
+        real, tries = os.replace, []
+
+        def busy(a, b):
+            tries.append(a)
+            if len(tries) < 4:
+                raise PermissionError(5, "Access is denied")
+            real(a, b)
+        with tempfile.TemporaryDirectory() as d, mock.patch("os.replace", busy):
+            a, b = os.path.join(d, "a"), os.path.join(d, "b")
+            open(a, "w").close()
+            vpn.move_file(a, b)
+            self.assertEqual((os.listdir(d), len(tries)), (["b"], 4))
+            with mock.patch("os.replace", side_effect=PermissionError):
+                self.assertRaises(PermissionError, vpn.move_file, b, a, 0.2)       # but not forever
+            self.assertRaises(FileNotFoundError, lambda: [vpn.move_file(a, b) for _ in range(9)])
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_a_file_that_is_really_open(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a"), os.path.join(d, "b")
+            for path in (a, b):
+                open(path, "w").close()
+            for held in (a, b):
+                open(a, "w").close()
+                f = open(held)
+                self.assertRaises(PermissionError, os.replace, a, b)
+                threading.Timer(0.5, f.close).start()
+                vpn.move_file(a, b)
+                self.assertEqual(os.listdir(d), ["b"])
+
+
 class SettingsTest(unittest.TestCase):
     def test_saved_in_one_go(self):
         with tempfile.TemporaryDirectory() as d, \
@@ -966,6 +1002,17 @@ class UpdateTest(unittest.TestCase):
         self.assertIsNone(up.ver)
         self.assertLess(up.next, time.time() + 1801)               # looks again soon
 
+    def test_test_versions_only_for_those_who_want_them(self):
+        release = lambda v, pre, draft=False: {"tag_name": v, "prerelease": pre, "draft": draft, "assets": []}
+        every = [release("v20990103", True, draft=True), release("v20990102.2", True), release("v20990102.10", True),
+                 release("nightly", True), release("v20990101", False)]
+        get = lambda url, timeout=0: vpn.json.dumps(every[-1] if url.endswith("/latest") else every).encode()
+        with mock.patch.object(vpn, "_http_get", get):
+            self.assertEqual(vpn.remote_version()[0], "20990101")
+            with mock.patch.object(vpn, "TEST_VERSIONS", True):
+                self.assertEqual(vpn.remote_version()[0], "20990102.10")
+        self.assertIs(vpn.DEFAULTS["TEST_VERSIONS"], False)
+
     def test_checks_again_while_watching(self):
         clock, checks = Clock(), []
         up = vpn.Updates()
@@ -1014,7 +1061,7 @@ if not os.path.exists(again):
         self.assertEqual((code, said), (0, ["1", "2"]))
 
     def test_a_version_that_does_not_start_is_taken_back(self):
-        code, said, settings = self.restart("say('new'); import no_such_module")
+        code, said, settings = self.restart("sys.stderr = None; say('new'); import no_such_module")
         self.assertEqual((code, said), (0, ["new", "old 2"]))
         self.assertEqual((settings["skip_update"], settings["installed_version"]), ("2", "1"))
         code, said, _ = self.restart("say('new'); sys.exit(1)", old="say('old'); sys.exit(1)")

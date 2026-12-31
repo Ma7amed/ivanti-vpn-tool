@@ -143,7 +143,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-  VPN TOOL   v20261231.5
+  VPN TOOL   v20261231.6
              connect + split-tunnel
              github.com/Ma7amed/ivanti-vpn-tool
   ───────────────────────────────────────────────────────────
@@ -197,6 +197,7 @@ Run **`vpn config`**: a list of the settings. `↑`/`↓` choose, `Enter` change
 | `routes_before_connect` | `yes` | Add routes before connecting (no internet gap) |
 | `minimize_ivanti` | `yes` | Minimize Ivanti's window once connected |
 | `focus_guard` | `yes` | Hand the keyboard back when Ivanti grabs it |
+| `test_versions` | `no` | `yes` = also get versions that are still being tested (pre-releases) |
 | `proxy` | none | e.g. `http://proxy:8080`, for updates and first-run installs |
 
 The lockout protection is fixed on purpose: watch mode stops after 2 failed logins with a code within an hour, counted across windows and restarts.
