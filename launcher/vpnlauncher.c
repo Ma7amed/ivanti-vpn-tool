@@ -3,8 +3,8 @@
  * It has no console window of its own. It reads %LOCALAPPDATA%\VPNTool\launch.txt
  * (line 1: program, line 2: script or empty - written by "vpn install") and starts
  *     wt.exe -w new --title "VPN Tool" <program> [script] [args]
- * so the tool opens straight in Windows Terminal: no black window. As administrator, except for
- * the commands that don't need it (see NO_ADMIN): those open without the Windows question.
+ * so the tool opens straight in Windows Terminal: no black window. As administrator only for
+ * the commands that need it (see ADMIN): the others open without the Windows question.
  * vpn-core.exe older than v20261231.3 can only run as administrator: PLAIN_OK (a file next to it,
  * written by the tool) says that it can do without.
  * Without Windows Terminal it starts the program as administrator directly.
@@ -24,20 +24,37 @@ static void trim(wchar_t *s) {
     while (n && (s[n - 1] == L'\r' || s[n - 1] == L'\n' || s[n - 1] == L' ')) s[--n] = 0;
 }
 
-/* "report" and "inspect" are not here: they read Ivanti's window, and Windows doesn't allow that
-   without administrator rights when the tool (as administrator) had started Ivanti */
-static const wchar_t *NO_ADMIN[] = { L"config", L"update", L"rollback", L"setup", L"profile", L"install", L"help" };
+/* The commands that need administrator rights: they change routes, or read Ivanti's window (Windows
+   doesn't allow that without, when the tool as administrator had started Ivanti). Everything else
+   doesn't, also a mistyped command: that only shows the help. If this list ever misses one, the tool
+   itself asks. */
+static const wchar_t *ADMIN[] = { L"connect", L"watch", L"routes", L"report", L"inspect", L"app", L"terminal" };
+/* these mean "off", wherever they stand (DELETE_FLAGS in vpn.py) */
+static const wchar_t *OFF[] = { L"off", L"-d", L"d", L"--delete", L"delete", L"del", L"clean", L"remove" };
 #define PLAIN_OK L"no-admin-ok.txt"
+#define COUNT(a) (sizeof(a) / sizeof(*(a)))
 
-/* is it just one of the commands above? */
-static int no_admin_needed(const wchar_t *args) {
-    wchar_t w[16] = {0};
-    size_t n = wcscspn(args, L" \t"), k;
-    if (n == 0 || n > 15 || args[n + wcsspn(args + n, L" \t")]) return 0;
-    wmemcpy(w, args, n);
-    for (k = 0; k < sizeof(NO_ADMIN) / sizeof(*NO_ADMIN); k++)
-        if (!_wcsicmp(w, NO_ADMIN[k])) return 1;
+static int is_one_of(const wchar_t *w, const wchar_t **list, size_t n) {
+    size_t k;
+    for (k = 0; k < n; k++) if (!_wcsicmp(w, list[k])) return 1;
     return 0;
+}
+
+static int admin_needed(const wchar_t *args) {
+    int nth = 0;
+    for (;;) {
+        wchar_t w[16] = {0};
+        size_t n;
+        args += wcsspn(args, L" \t\"/");
+        n = wcscspn(args, L" \t\"");
+        if (!n) return nth == 0;                            /* just "vpn": connect */
+        if (n < 16) {
+            wmemcpy(w, args, n);
+            if (is_one_of(w, OFF, COUNT(OFF)) || (nth == 0 && is_one_of(w, ADMIN, COUNT(ADMIN)))) return 1;
+        }
+        args += n;
+        nth++;
+    }
 }
 
 static int launch(const wchar_t *file, const wchar_t *params, const wchar_t *dir, int admin) {
@@ -99,7 +116,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE p, PWSTR cmd, int show) {
     if (*script) _snwprintf(line, BIG, L"\"%ls\" \"%ls\" %ls%ls", prog, script, extra, own_args());
     else         _snwprintf(line, BIG, L"\"%ls\" %ls%ls", prog, extra, own_args());
 
-    int admin = *extra || !no_admin_needed(own_args());
+    int admin = *extra || admin_needed(own_args());
     if (!admin && !*script) {                               /* vpn-core.exe: an old one? */
         wchar_t ok[MAX_PATH];
         _snwprintf(ok, MAX_PATH, L"%ls\\%ls", home, PLAIN_OK);

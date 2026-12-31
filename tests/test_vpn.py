@@ -1119,9 +1119,9 @@ class LauncherTest(unittest.TestCase):
         with open(os.path.join(ROOT, "launcher", "vpnlauncher.c"), encoding="utf-8") as f:
             c = f.read()
         self.assertIn(f'#define PLAIN_OK L"{vpn.PLAIN_OK}"', c)
-        free = set(re.findall(r'L"(\w+)"', re.search(r"NO_ADMIN\[\] = \{(.*?)\}", c).group(1)))
-        self.assertLess(free, set(vpn.MODES))
-        self.assertFalse(free & {"connect", "watch", "routes", "off", "report", "inspect"})
+        words = lambda name: set(re.findall(r'L"([^"]+)"', re.search(name + r"\[\] = \{(.*?)\}", c).group(1)))
+        self.assertEqual(words("ADMIN") - {"app", "terminal"}, {"connect", "watch", "routes", "report", "inspect"})
+        self.assertEqual(words("OFF"), {w.lstrip("/") for w in vpn.DELETE_FLAGS})
 
 
 class ReportTest(unittest.TestCase):

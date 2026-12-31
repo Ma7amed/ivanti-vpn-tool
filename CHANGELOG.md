@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261231.5] - 2026-12-31
+- A mistyped command no longer asks for administrator rights, and the help says which command it didn't know
+
 ## [20261231.4] - 2026-12-31
 - Update from the watch screen: when a new version is out, an Update line stays in the status list. `u` shows what's new, `u` again installs it and carries on in the same window. The VPN stays connected, and Windows doesn't ask for administrator rights again
 - If a new version doesn't start, the old one comes back by itself and that version isn't suggested again

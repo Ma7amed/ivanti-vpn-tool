@@ -49,8 +49,8 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261231.4"
-LAUNCHER_VERSION = 2         # raise it when launcher/vpnlauncher.c changes: installed copies then fetch it
+TOOL_VERSION = "20261231.5"
+LAUNCHER_VERSION = 3         # raise it when launcher/vpnlauncher.c changes: installed copies then fetch it
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -5211,7 +5211,7 @@ def maybe_move_to_terminal(mode):
 
 
 def main():
-    args = [a.strip().lower().lstrip("/") for a in sys.argv[1:]]
+    args, unknown = [a.strip().lower().lstrip("/") for a in sys.argv[1:]], ""
     stem = os.path.splitext(os.path.basename(sys.argv[0]))[0].lower()
     if any(a in DELETE_FLAGS or "/" + a in DELETE_FLAGS for a in args) or \
             any(h in stem for h in DELETE_NAME_HINTS):
@@ -5221,7 +5221,7 @@ def main():
         if mode in ("app", "terminal"):          # from the app test versions: just connect here
             mode = "connect"
         elif mode not in MODES:
-            mode = "help"
+            unknown, mode = args[0], "help"
 
     with contextlib.suppress(Exception):
         note_installed_version()
@@ -5236,6 +5236,9 @@ def main():
     apply_saved_accent()
     clear_screen()
     welcome(MODES[mode])
+    if unknown and unknown not in ("-h", "--help", "?", "-?"):
+        say(f"there is no command '{unknown[:30]}'", WHITE, YELLOW)
+        out()
     if mode == "connect":
         offer_install()
         offer_replace_installed()
