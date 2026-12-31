@@ -2,6 +2,13 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261231] - 2026-12-31
+- Only one window logs in and watches. A second `vpn` says so and offers to take over; the other one then stops watching, the VPN stays up. Before, two windows could both start a login after a drop
+- Lockout protection counts failed codes across windows and restarts of the tool. After a failed one, a manual start sends one code at most for the next hour. No code is ever sent twice, even by two windows
+- New `vpn config`: your settings (company networks to keep on the VPN, check interval, proxy ...) in a file of their own, so `vpn update` no longer resets them. Also works with vpn.exe
+- Suspending in Ivanti shows one line, "suspended by you", instead of "VPN dropped - reconnecting" and two more
+- `vpn off` tells you when another window is watching and would add the routes again
+
 ## [20261230.4] - 2026-12-30
 - Fixed: wrong session end after Suspend / Resume. Ivanti restarts "Session duration" at zero then, so the tool learned a limit that was too short and used it for the next login too. The end now comes only from "Session time remaining", and the limit is measured from the tool's own login. A wrong limit saved by an earlier version is ignored
 - After Resume the known session end is kept, without asking Ivanti again

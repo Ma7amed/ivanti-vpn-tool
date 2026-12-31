@@ -11,6 +11,7 @@ import importlib.util
 import ipaddress
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -456,7 +457,7 @@ class SessionTest(unittest.TestCase):
 
     # ---- the real watch loop on a simulated clock
     def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0,
-              suspend=None):
+              suspend=None, fail_logins=False, take_over=None):
         clock = Clock()
         self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
@@ -477,6 +478,10 @@ class SessionTest(unittest.TestCase):
                 vpn.STATS["suspended"] = True
                 return False
             clock.sleep(20)
+            if fail_logins:                                    # a code was sent, but no tunnel
+                vpn.STATS["tokens_sent"] += 1
+                vpnstate["logins"].append(clock.now - t0)
+                return False
             vpnstate["since"] = clock.now
             vpnstate["logins"].append(clock.now - t0)
             vpn.STATS["session_start"] = clock.now
@@ -506,6 +511,12 @@ class SessionTest(unittest.TestCase):
             def event(self, text, color=None):
                 events.append((round(clock.now - t0), text))
             redraw = lambda self: None
+            unsay = lambda self, *starts: Lines(events).unsay(*starts)
+
+        class Lines:                                          # the real Dash.unsay on our list
+            unsay = vpn.Dash.unsay
+            def __init__(self, events):
+                self.events = events
 
         nif = types.SimpleNamespace(index=1, alias="Wi-Fi", gateway="192.168.1.1")
         slow = clock.sleep
@@ -520,9 +531,10 @@ class SessionTest(unittest.TestCase):
                 screen_unavailable=lambda: "", reach_check=lambda h: (True, ""), vpn_server_host=lambda *a: "x",
                 internet_interfaces=lambda: [nif], forward_table=lambda: [], plan=lambda *a: ({}, [], []),
                 step_routes=lambda **kw: nif, step_check=lambda n: None, taskbar=lambda s: None,
-                totp_secret=lambda: "S",
+                totp_secret=lambda: "S", TOKEN_FAILS=[], out=lambda *a, **k: None,
+                ONE=types.SimpleNamespace(asked=lambda: take_over is not None and clock.now - t0 >= take_over),
                 STATS={"tokens_sent": 0, "session_start": clock.now if start_now else None}):
-            vpn.watch_loop(nif)
+            self.result = vpn.watch_loop(nif)
         self.events, self.rows, self.settings, self.vpnstate = events, rows, settings, vpnstate
         return [t for _, t in events]
 
@@ -558,6 +570,8 @@ class SessionTest(unittest.TestCase):
             with self.subTest(own_login=own_login):
                 texts = self.watch(hours=10, start_now=own_login, suspend=(6 * 3600, 6 * 3600 + 210))
                 self.assertIn("Resumed", texts)
+                said = [x for t, x in self.events if 6 * 3600 <= t < 6 * 3600 + 200]
+                self.assertEqual(said, ["suspended by you - press Resume in Ivanti, or c here to reconnect"])
                 self.assertEqual(len(self.vpnstate["logins"]), 1)            # at 8 h, not before
                 self.assertAlmostEqual(self.session_ends(self.rows[-2]), 2 * self.H8, delta=120)
                 self.assertEqual(self.settings["server_limits"], {"Office": self.H8})
@@ -605,10 +619,172 @@ class SessionTest(unittest.TestCase):
     def test_no_code_is_used_twice_across_connects(self):
         clock = Clock()
         totp = types.SimpleNamespace(interval=30, now=lambda: f"{int(clock.now // 30) % 10**6:06d}")
-        with mock.patch.multiple(vpn, time=clock, STATS={"tokens_sent": 0}), \
+        saved = {}
+        with mock.patch.multiple(vpn, time=clock, STATS={"tokens_sent": 0}, load_settings=lambda: saved,
+                                 save_settings=lambda **kw: saved.update(kw)), \
                 mock.patch.dict(sys.modules, pyotp=types.SimpleNamespace(TOTP=lambda s: totp)):
             first = vpn.fresh_code("S", "", FakeStep())
             self.assertNotEqual(vpn.fresh_code("S", "", FakeStep()), first)
+            third = vpn.fresh_code("S", "", FakeStep())
+            vpn.STATS.clear()                                  # another window, or the tool restarted
+            self.assertNotEqual(vpn.fresh_code("S", "", FakeStep()), third)
+            self.assertNotIn(third, repr(saved))               # the code itself is never written down
+
+
+    # ---- lockout protection, also with two windows
+    def test_stops_after_two_failed_codes(self):
+        self.watch(limit=600, hours=3, fail_logins=True)
+        self.assertIs(self.result, False)
+        self.assertEqual(len(self.vpnstate["logins"]), vpn.WATCH_MAX_TOKEN_FAILS)
+
+    def test_failed_codes_of_another_window_count_too(self):
+        earlier = {"token_fails": [Clock().now - 60]}
+        self.watch(limit=600, hours=3, fail_logins=True, settings=earlier)
+        self.assertIs(self.result, False)
+        self.assertEqual(len(self.vpnstate["logins"]), 1)
+        self.watch(limit=600, hours=3, fail_logins=True, settings={"token_fails": [Clock().now - 3700]})
+        self.assertEqual(len(self.vpnstate["logins"]), 2)          # more than an hour ago: forgotten
+
+    def test_failed_codes_count_even_if_the_settings_cannot_be_saved(self):
+        with mock.patch.multiple(vpn, TOKEN_FAILS=[], load_settings=dict, save_settings=lambda **kw: None):
+            vpn.note_token_fails(2)
+            self.assertEqual(len(vpn.recent_token_fails()), 2)
+
+    def test_hands_over_to_another_window(self):
+        texts = self.watch(hours=1, take_over=600)
+        self.assertIs(self.result, True)
+        self.assertEqual(texts[-1], "another VPN Tool window took over - stopped watching here")
+        self.assertAlmostEqual(self.events[-1][0], 600, delta=2)
+        self.assertEqual(self.vpnstate["cuts"], 0)                 # the VPN itself isn't touched
+
+
+class OneCopyTest(unittest.TestCase):
+    OTHER = """
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("vpn", sys.argv[1])
+vpn = importlib.util.module_from_spec(spec); spec.loader.exec_module(vpn)
+one = vpn.OneCopy(); one.NAME = sys.argv[2]
+print(one.acquire(), flush=True)
+if sys.argv[3] == "crash":
+    sys.stdin.readline(); import os; os._exit(3)
+end = time.time() + 20
+while not one.asked() and time.time() < end:
+    time.sleep(0.05)
+print("asked" if one.asked() else "timeout", flush=True)
+one.release()
+sys.stdin.readline()
+"""
+
+    def other(self, name, how):
+        p = subprocess.Popen([sys.executable, "-c", self.OTHER, os.path.join(ROOT, "vpn.py"), name, how],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdin.close(), p.stdout.close()))
+        self.assertEqual(p.stdout.readline().strip(), "True")
+        return p
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_two_real_processes(self):
+        one = vpn.OneCopy()
+        one.NAME = f"Local\\VPNToolTest{os.getpid()}"
+        p = self.other(one.NAME, "watch")
+        self.assertFalse(one.acquire())
+        one.ask()
+        self.assertTrue(one.acquire(10))
+        self.assertEqual(p.stdout.readline().strip(), "asked")
+        self.assertFalse(one.asked())                              # the request was for the other one
+        one.release()
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_a_crashed_window_does_not_block(self):
+        one = vpn.OneCopy()
+        one.NAME = f"Local\\VPNToolCrash{os.getpid()}"
+        p = self.other(one.NAME, "crash")
+        self.assertFalse(one.acquire())
+        p.stdin.write("\n")
+        p.stdin.flush()
+        self.assertTrue(one.acquire(10))
+        one.release()
+
+    def ask(self, key, free_after=3):
+        """only_one() while another window is running; it hands over after `free_after` more tries."""
+        clock, did = Clock(), []
+        tries = iter([False] * 2 + [False] * free_after + [True] * 99)
+        one = types.SimpleNamespace(acquire=lambda wait=0: (clock.sleep(wait), next(tries))[1],
+                                    ask=lambda on=True: did.append(on))
+        keys = [key] if key else []
+        kb = types.SimpleNamespace(kbhit=lambda: bool(keys), getwch=lambda: keys.pop(0))
+        with mock.patch.multiple(vpn, time=clock, msvcrt=kb, ONE=one, out=lambda *a, **k: None,
+                                 esc_pressed=lambda: False):
+            try:
+                vpn.only_one()
+                return "go on", did
+            except SystemExit:
+                return "closed", did
+
+    def test_the_question(self):
+        self.assertEqual(self.ask("y"), ("go on", [True]))
+        self.assertEqual(self.ask("n"), ("closed", []))
+        self.assertEqual(self.ask("\r"), ("closed", []))
+        self.assertEqual(self.ask(None, free_after=999), ("closed", []))    # nobody there: leave it alone
+        self.assertEqual(self.ask(None, free_after=5), ("go on", []))       # closed meanwhile
+
+
+class ConfigTest(unittest.TestCase):
+    def test_values(self):
+        values, problems = vpn.read_config(
+            "# comment\nkeep_on_vpn = 203.0.113.0/24, 198.51.100.7   # office\nWatch_Interval=30\n"
+            "focus_guard = no\n#ivanti_ui = classic\nproxy = \"http://proxy.example.com:8080\"\nminimize_ivanti =\n")
+        self.assertEqual(problems, [])
+        self.assertEqual(values, {"KEEP_ON_VPN": ["203.0.113.0/24", "198.51.100.7/32"], "WATCH_INTERVAL": 30,
+                                  "FOCUS_GUARD": False, "PROXY": "http://proxy.example.com:8080"})
+
+    def test_mistakes_are_reported_and_change_nothing(self):
+        values, problems = vpn.read_config(
+            "watch_interval = 0\nivanti_ui = new\nwatch_intervall = 9\nhello\n"
+            "keep_on_vpn = 203.0.113.0/24, vpn.example.com, 0.0.0.0/0, ::/0\nWATCH_MAX_TOKEN_FAILS = 9\n")
+        self.assertEqual(values, {"KEEP_ON_VPN": ["203.0.113.0/24"]})     # the good entry still counts
+        self.assertEqual([p.split(":")[0] for p in problems],
+                         ["line 1", "line 2", "line 3", "line 4", "line 5", "line 5", "line 5", "line 6"])
+        self.assertNotIn("vpn.example.com", " ".join(problems))           # problems end up in reports
+
+    def test_the_template(self):
+        text = vpn.config_text()
+        self.assertEqual(vpn.read_config(text), ({}, []))                 # as delivered: all default
+        self.assertEqual(vpn.config_text(text), text)
+        on = "\n".join(x[1:] if re.match(r"#\w+ = ", x) else x for x in text.splitlines())
+        values, problems = vpn.read_config(on)
+        self.assertEqual((len(values), problems), (len(vpn.OPTIONS), []))  # every example is valid
+        mine = "watch_interval = 20\n"                                    # a file from an older version
+        self.assertTrue(vpn.config_text(mine).startswith(mine))
+        self.assertEqual(vpn.config_text(mine).count("watch_interval ="), 1)
+        self.assertIn("#proxy", vpn.config_text(mine))
+
+    def test_reaches_the_routes(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.txt")
+            with open(path, "w", encoding="utf-8-sig") as f:              # Notepad may add a BOM
+                f.write("keep_on_vpn = 203.0.113.0/24\n")
+            with mock.patch.object(vpn, "CONFIG_FILE", path):
+                try:
+                    vpn.apply_config()
+                    inside = [n for n in vpn.wanted_routes() if ipaddress.ip_address("203.0.113.9") in n]
+                    self.assertEqual(inside, [])
+                    self.assertTrue(any(ipaddress.ip_address("203.0.114.9") in n for n in vpn.wanted_routes()))
+                    self.assertEqual(vpn.config_summary(), "keep_on_vpn = (1 networks)")
+                finally:
+                    os.remove(path)
+                    vpn.apply_config()
+        self.assertTrue(any(ipaddress.ip_address("203.0.113.9") in n for n in vpn.wanted_routes()))
+
+
+class SettingsTest(unittest.TestCase):
+    def test_saved_in_one_go(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(vpn, "SETTINGS_FILE", os.path.join(d, "sub", "s.json")):
+            vpn.save_settings(a=1)
+            vpn.save_settings(b=2)
+            self.assertEqual(vpn.load_settings(), {"a": 1, "b": 2})
+            self.assertEqual(os.listdir(os.path.join(d, "sub")), ["s.json"])
 
 
 class RouteTest(unittest.TestCase):

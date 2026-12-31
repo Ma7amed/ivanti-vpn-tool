@@ -12,6 +12,7 @@ Usage:
   vpn off             remove the routes again                                     [admin]
   vpn setup           save the TOTP secret (Windows Credential Manager)
   vpn profile         choose which Ivanti connection to use (several profiles)
+  vpn config          change settings (kept when you update)
   vpn install         create the Win+R launchers: vpn, vpnoff  (run once per user)
   vpn update          update to the latest version from GitHub
   vpn inspect         dump the Ivanti window controls (debugging)
@@ -48,7 +49,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261230.4"
+TOOL_VERSION = "20261231"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -64,6 +65,7 @@ UPDATE_BRANCH = "main"
 UPDATE_CHECK_HOURS = 24     # normal runs check for a newer version at most this often (0 = never)
 
 # =============================================================== settings ===
+# Don't edit these here: "vpn update" replaces this file. Use  vpn config  instead (see OPTIONS).
 FINAL_DELAY_SECONDS = 4     # result stays on screen this long (any key keeps it open)
 COUNTDOWN_SECONDS = 3
 PREFER_WINDOWS_TERMINAL = True  # reopen in Windows Terminal when Windows gave us the old console
@@ -107,8 +109,10 @@ CONNSTORE_CANDIDATES = [     # where Ivanti keeps its connection list
     r"C:\ProgramData\Ivanti Secure Access\ConnectionStore\connstore.dat",
 ]
 SETTINGS_FILE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "VPNTool", "vpn_settings.json")
+CONFIG_FILE = os.path.join(os.path.dirname(SETTINGS_FILE), "config.txt")     # yours: vpn config
 FROZEN = getattr(sys, "frozen", False)          # True when running as the built vpn.exe
 PACKAGES = {"pywinauto": "pywinauto", "pyotp": "pyotp", "keyring": "keyring"}   # module -> pip name
+PROXY = ""                  # e.g. "http://proxy.company.com:8080" - for pip and GitHub, not for the VPN
 PIP_EXTRA_ARGS = []         # e.g. ["--proxy", "http://proxy.company.com:8080"]
 ON_EXISTING_SESSION = "replace"   # "Session already running" window: "replace" = Connect, "keep" = Cancel
 
@@ -368,6 +372,13 @@ class Dash:
     def event(self, text, color=GREY):
         self.events.append((time.strftime("%H:%M:%S"), text, color))
         log(text)
+
+    def unsay(self, *starts, last=8):
+        """Take back recent lines that turned out to be misleading (they stay in the log)."""
+        keep = [e for k, e in enumerate(list(self.events))
+                if k < len(self.events) - last or not e[1].startswith(starts)]
+        self.events.clear()
+        self.events.extend(keep)
 
     # ---- drawing
     def _bottom_line(self):
@@ -971,6 +982,116 @@ def fmt_dur(sec: float) -> str:
     return f"{h}h {m:02d}m" if h else (f"{m}m {s_:02d}s" if m else f"{s_}s")
 
 
+class OneCopy:
+    """Only one window may log in and watch. Two of them would press Ivanti's buttons at the same
+    time and send more codes than the lockout protection allows.
+    A named mutex says who it is (Windows frees it even after a crash); a named event asks the
+    owner to hand over."""
+    NAME = "Local\\VPNTool"
+
+    def __init__(self):
+        self.k32 = self.mutex = self.event = None
+        self.mine = False
+
+    def _open(self):
+        if self.k32 or os.name != "nt":
+            return
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        k.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k.CreateMutexW.restype = k.CreateEventW.restype = wintypes.HANDLE
+        k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k.WaitForSingleObject.restype = wintypes.DWORD
+        for fn in (k.ReleaseMutex, k.SetEvent, k.ResetEvent):
+            fn.argtypes = [wintypes.HANDLE]
+        self.mutex = k.CreateMutexW(None, False, self.NAME + "-running")
+        self.event = k.CreateEventW(None, True, False, self.NAME + "-hand-over")
+        self.k32 = k
+        if not (self.mutex and self.event):
+            log(f"can't check for other windows (error {ctypes.get_last_error()})")
+
+    def acquire(self, wait=0.0) -> bool:
+        """True = this is the one. (Also when Windows can't tell: never block a login for that.)"""
+        self._open()
+        if self.mine or not (self.mutex and self.event):
+            return True
+        self.mine = self.k32.WaitForSingleObject(self.mutex, int(wait * 1000)) in (0, 0x80)   # 0x80: it crashed
+        if self.mine:
+            self.k32.ResetEvent(self.event)
+        return self.mine
+
+    def release(self):
+        if self.mine:
+            self.k32.ReleaseMutex(self.mutex)
+            self.mine = False
+
+    def ask(self, hand_over=True):
+        if self.event:
+            (self.k32.SetEvent if hand_over else self.k32.ResetEvent)(self.event)
+
+    def asked(self) -> bool:
+        return bool(self.mine and self.k32.WaitForSingleObject(self.event, 0) == 0)
+
+
+ONE = OneCopy()
+
+
+def only_one():
+    """Another window is already connecting / watching: take over, or leave it alone."""
+    if ONE.acquire():
+        return
+    log("another VPN Tool window is running")
+    q = f"{fg(ACCENT)}?{RESET} VPN Tool is already running in another window. Take over here?"
+    ans, end = "n", time.time() + 20
+    while msvcrt and time.time() < end:
+        out(f"\r{q} {fg(GREY)}(y / N · no in {int(end - time.time()) + 1}s){RESET}{CLR}", end="")
+        if msvcrt.kbhit():
+            ch = msvcrt.getwch().lower()
+            if ch in ("y", "n", "\r", "\x1b"):
+                ans = "y" if ch == "y" else "n"
+                break
+        if ONE.acquire():                                # closed meanwhile: nothing to ask
+            out("\n")
+            return
+        time.sleep(0.1)
+    out("\n")
+    if ans != "y":
+        say("Left the other window as it is.", GREY, GREEN)
+        time.sleep(1.5)
+        sys.exit(0)
+    log("taking over from the other window")
+    ONE.ask()
+    t0 = time.time()
+    try:
+        while not ONE.acquire(0.2):
+            hint = " - it finishes its login first" if time.time() - t0 > 3 else ""
+            out(f"\r  {fg(GREY)}waiting for the other window{hint} · {int(time.time() - t0)}s · esc to cancel"
+                f"{RESET}{CLR}", end="")
+            if esc_pressed():
+                raise KeyboardInterrupt
+    except KeyboardInterrupt:
+        ONE.ask(False)                                   # take the request back
+        out("\n")
+        raise
+    out("\n")
+
+
+# ---- failed logins with a code: remembered in the settings, so that a second window or a
+#      restart of the tool doesn't start counting from zero
+TOKEN_FAILS = []
+
+
+def recent_token_fails():
+    """Times of the failed logins with a code in the last hour (here and in other copies)."""
+    saved = load_settings().get("token_fails") or []
+    return sorted(t for t in {*TOKEN_FAILS, *saved} if abs(time.time() - t) < 3600)
+
+
+def note_token_fails(count=1):
+    TOKEN_FAILS.extend(time.time() + k / 1000 for k in range(count))      # all different: it's a set
+    save_settings(token_fails=recent_token_fails())
+
+
 def watch_loop(nif):
     """Stay open: re-check every WATCH_INTERVAL s, reconnect + re-route when needed.
     Returns True when you stopped it (Esc), False when it gave up."""
@@ -982,7 +1103,7 @@ def watch_loop(nif):
         out()
     started = up_since = time.time()
     reconnects, next_check, tick = 0, time.time() + WATCH_INTERVAL, 0
-    fails, token_fails, offline = 0, [], False
+    fails, offline = 0, False
     locked_wait = False
     down_since = time.time()
     state = "connected"
@@ -1023,6 +1144,12 @@ def watch_loop(nif):
     while True:
         tick += 1
         status()
+        if ONE.asked():
+            event("another VPN Tool window took over - stopped watching here", GREY)
+            if DASH:
+                DASH.set_row("Watch", GREY, "stopped · another window took over")
+                DASH.idle = ""
+            return True
         key = msvcrt.getwch().lower() if (msvcrt and msvcrt.kbhit()) else ""
         if key == "r" and DASH:
             DASH.redraw()
@@ -1033,7 +1160,7 @@ def watch_loop(nif):
         if key == "c" and STATS.get("suspended"):
             STATS["suspended"] = False
             event("reconnecting (you pressed c)", GREEN)
-            next_check = time.time()
+            next_check, renewing = time.time(), True      # said already: no "VPN dropped"
         elif key == "c" and state == "connected":
             if time.time() < renew_until:                 # second press: do it
                 renew_until = 0.0
@@ -1171,15 +1298,16 @@ def watch_loop(nif):
 
                 # ---- you suspended it in Ivanti: not a failure, just wait
                 if STATS.get("suspended"):
-                    event("VPN is suspended (by you) - not reconnecting; press Resume in Ivanti, "
-                          "or c here to reconnect")
+                    if DASH:                               # it wasn't a drop after all: one line is enough
+                        DASH.unsay("VPN dropped", "session limit reached", "reconnect attempt", "VPN: suspended")
+                    event("suspended by you - press Resume in Ivanti, or c here to reconnect")
                     state = "suspended by you"
                     continue
 
                 # ---- locked in the middle of reconnecting: not a failure, wait for unlock
                 if STATS.get("locked_abort") or screen_unavailable():
                     if STATS["tokens_sent"] > tokens_before:
-                        token_fails.append(time.time())   # a code was used: still counts for safety
+                        note_token_fails()                # a code was used: still counts for safety
                     why_not = screen_unavailable() or "locked"
                     event(f"Screen {why_not} while reconnecting - trying again when it's back")
                     locked_wait, state = True, f"waiting · screen {why_not}"
@@ -1195,8 +1323,8 @@ def watch_loop(nif):
                     no_secret = not totp_secret()
                 state = "disconnected"
                 if STATS["tokens_sent"] > tokens_before:
-                    token_fails.append(time.time())
-                token_fails[:] = [t for t in token_fails if time.time() - t < 3600]
+                    note_token_fails()
+                token_fails = recent_token_fails()
                 if no_secret:
                     stop_reason = "no TOTP secret saved - run  vpn setup"
                 elif len(token_fails) >= WATCH_MAX_TOKEN_FAILS:
@@ -1267,6 +1395,7 @@ def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
         took = time.perf_counter() - started
     if not ok:
         kept = True                                   # failed: stay open so you can read why
+    ONE.release()                                     # only waiting for a key now: others may start
     taskbar("ok" if ok else "error")
     end = 0 if kept else time.time() + FINAL_DELAY_SECONDS
     while time.time() < end:
@@ -1754,9 +1883,11 @@ def fresh_code(secret, last, step):
     totp = pyotp.TOTP(secret)
     while True:
         left = totp.interval - (time.time() % totp.interval)
-        code = totp.now()
-        if left >= TOTP_MIN_LEFT and code not in (last, STATS.get("last_code")):
+        code, period = totp.now(), int(time.time() // totp.interval)      # one code per period
+        if left >= TOTP_MIN_LEFT and code not in (last, STATS.get("last_code")) and \
+                period != load_settings().get("last_code_period"):
             STATS["last_code"] = code            # also across connects: a repeated code is rejected
+            save_settings(last_code_period=period)     # ... and across windows (not the code itself)
             return code
         step.update(f"waiting {int(left) + 1}s for a fresh code")
         time.sleep(min(left + 0.3, 1.0))
@@ -1795,8 +1926,148 @@ def save_settings(**kw):
     data.update(kw)
     with contextlib.suppress(OSError):
         os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        tmp = f"{SETTINGS_FILE}.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+        for k in range(10):                              # in one go: nobody ever reads half a file
+            try:
+                os.replace(tmp, SETTINGS_FILE)
+                break
+            except PermissionError:                      # another copy is reading it right now
+                if k == 9:
+                    os.remove(tmp)
+                    raise
+                time.sleep(0.02)
+
+
+# ------------------------------------------------- your settings: config.txt ---
+def _opt_nets(text, problem):
+    nets = []
+    for k, part in enumerate(re.split(r"[,;\s]+", text.strip(" ,;")), 1):
+        try:
+            n = ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            problem(f"entry {k} isn't a network like 203.0.113.0/24 - skipped")
+            continue
+        if n.version != 4 or n.prefixlen < 8:
+            problem(f"entry {k} " + ("is IPv6" if n.version != 4 else "is too big (at most a /8)") + " - skipped")
+        else:
+            nets.append(str(n))
+    return nets
+
+
+def _opt_number(low, high):
+    def parse(text, problem):
+        if re.fullmatch(r"\d{1,6}", text) and low <= int(text) <= high:
+            return int(text)
+        problem(f"needs a whole number from {low} to {high}")
+    return parse
+
+
+def _opt_word(*words):
+    def parse(text, problem):
+        if text.lower() in words:
+            return text.lower()
+        problem("needs " + " or ".join(words))
+    return parse
+
+
+def _opt_yes(text, problem):
+    if text.lower() in ("yes", "no", "true", "false", "on", "off", "1", "0"):
+        return text.lower() in ("yes", "true", "on", "1")
+    problem("needs yes or no")
+
+
+def _opt_proxy(text, problem):
+    if re.fullmatch(r"https?://\S+", text):
+        return text
+    problem("needs an address like http://proxy.company.com:8080")
+
+
+# name in config.txt, the constant it sets, how to read it, example (if it has no default), explanation
+OPTIONS = [
+    ("keep_on_vpn", "KEEP_ON_VPN", _opt_nets, "203.0.113.0/24, 198.51.100.7",
+     "Company PUBLIC addresses that must go through the VPN, separated by commas.\n"
+     "(Private ones - 10.x, 172.16-31.x, 192.168.x - always do.)"),
+    ("watch_interval", "WATCH_INTERVAL", _opt_number(5, 300), "", "Seconds between checks while watching (5 - 300)."),
+    ("session_warn_minutes", "SESSION_WARN_MINUTES", _opt_number(1, 60), "",
+     "Warn this many minutes before the server ends the session (1 - 60)."),
+    ("on_existing_session", "ON_EXISTING_SESSION", _opt_word("replace", "keep"), "",
+     "Ivanti says 'Session already running': replace = end the old one and connect, keep = cancel."),
+    ("ivanti_ui", "IVANTI_UI", _opt_word("auto", "classic", "newux"), "",
+     "Which Ivanti look to expect: auto, classic or newux. Only if auto gets it wrong."),
+    ("routes_before_connect", "ROUTES_BEFORE_CONNECT", _opt_yes, "",
+     "Add the routes before connecting, so the internet has no gap (yes / no)."),
+    ("minimize_ivanti", "MINIMIZE_IVANTI", _opt_yes, "", "Minimize Ivanti's window once connected (yes / no)."),
+    ("focus_guard", "FOCUS_GUARD", _opt_yes, "", "Give the keyboard back when Ivanti grabs it (yes / no)."),
+    ("proxy", "PROXY", _opt_proxy, "http://proxy.company.com:8080",
+     "Proxy for updates and the first-run installation. The VPN itself doesn't use it."),
+]
+DEFAULTS = {const: globals()[const] for _, const, *_ in OPTIONS}
+CONFIG_PROBLEMS = []
+
+
+def read_config(text=None):
+    """({constant: value}, [problems]). A line that can't be used is reported and its default stays."""
+    if text is None:
+        try:
+            with open(CONFIG_FILE, "rb") as f:
+                raw = f.read()
+        except OSError:
+            return {}, []
+        try:
+            text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", "replace")
+    known = {name: (const, parse) for name, const, parse, _, _ in OPTIONS}
+    values, problems = {}, []
+    for n, line in enumerate(text.splitlines(), 1):
+        line = re.sub(r"(^|\s)#.*", "", line).strip()
+        if not line:
+            continue
+        name, eq, val = (x.strip() for x in line.partition("="))
+        name = name.lower()
+        if not eq or name not in known:
+            what = f"unknown setting '{name}'" if eq and re.fullmatch(r"\w{1,40}", name) else "not like  name = value"
+            problems.append(f"line {n}: {what}")
+            continue
+        const, parse = known[name]
+        val = val.strip("\"'").strip()
+        if not val:
+            continue                                     # empty = default
+        got = parse(val, lambda why, n=n, name=name: problems.append(f"line {n}: {name} {why}"))
+        if got is not None and got != []:
+            values[const] = got
+    return values, problems
+
+
+def apply_config():
+    """config.txt over the defaults in this file."""
+    values, CONFIG_PROBLEMS[:] = read_config()
+    globals().update({**DEFAULTS, **values})
+
+
+def as_text(value) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return ", ".join(value) if isinstance(value, list) else str(value)
+
+
+def config_text(old="") -> str:
+    """The file for the editor: what you have, plus a commented block for every setting it lacks."""
+    text = old.rstrip() + "\n" if old.strip() else (
+        "# VPN Tool settings - they stay when you update.\n"
+        "# To change one: remove the # in front of it, change the value and save this file.\n"
+        "# It counts from the next start of  vpn.\n")
+    for name, const, _, example, about in OPTIONS:
+        if not re.search(rf"^\s*#?\s*{name}\s*=", text, re.M | re.I):
+            text += "\n" + "".join(f"# {x}\n" for x in about.split("\n"))
+            text += f"#{name} = {as_text(DEFAULTS[const]) or example}\n"
+    return text
+
+
+def pip_args():
+    return PIP_EXTRA_ARGS + (["--proxy", PROXY] if PROXY else [])
 
 
 def apply_saved_accent():
@@ -3535,7 +3806,11 @@ def _http_get(url, timeout=8) -> bytes:
     """GET with the Windows/system proxy settings (urllib reads them itself)."""
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": f"vpn-tool/{TOOL_VERSION}"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    if PROXY:                                        # vpn config
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": PROXY, "https": PROXY}))
+    else:
+        opener = urllib.request.build_opener()
+    with opener.open(req, timeout=timeout) as r:
         return r.read()
 
 
@@ -3726,14 +4001,14 @@ def ensure_packages(modules):
     s.note("missing: " + ", ".join(names))
     s.update("pip install " + " ".join(names))
     r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                        "-q", *PIP_EXTRA_ARGS, *names],
+                        "-q", *pip_args(), *names],
                        capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
     importlib.invalidate_caches()
     still = [m for m in missing if importlib.util.find_spec(m) is None]
     if r.returncode != 0 or still:
         err = (r.stderr or r.stdout).strip().splitlines()
         s.note(err[-1] if err else "pip failed", RED)
-        s.fail("couldn't install - behind a proxy? set PIP_EXTRA_ARGS at the top")
+        s.fail("couldn't install - behind a proxy? set it with  vpn config")
         return False
     s.ok("installed " + ", ".join(names))
     return True
@@ -3775,10 +4050,14 @@ def need_admin():
 
 def mode_connect(routes_only=False, watch=False):
     need_admin()
+    if not routes_only:                              # that one never touches Ivanti
+        only_one()
     t0 = time.perf_counter()
     start_dash(MODES["routes" if routes_only else "watch" if watch else "connect"])
     background_update_check()
     log(f"===== vpn {'routes' if routes_only else 'watch' if watch else 'connect'} started =====")
+    for problem in CONFIG_PROBLEMS:
+        say(f"config.txt {problem} - fix it with  vpn config", WHITE, YELLOW)
     if not routes_only and not ensure_packages(["pywinauto", "pyotp", "keyring"]):
         finish(False, t0, "Missing Python packages.")
     if not routes_only:
@@ -3796,7 +4075,13 @@ def mode_connect(routes_only=False, watch=False):
         DASH.act = None
     if not routes_only and ROUTES_BEFORE_CONNECT and not tunnel_adapter():
         pre = step_routes(why="adding routes before connecting, so internet keeps working when the tunnel comes up")
-    if not routes_only and not step_vpn():
+    earlier = [] if routes_only else recent_token_fails()
+    if earlier and not tunnel_adapter():
+        say(f"{len(earlier)} login{'s' if len(earlier) > 1 else ''} with a code failed in the last hour - "
+            "sending one code at most now, so your account doesn't get locked", WHITE, YELLOW)
+    if not routes_only and not step_vpn(max_tries=WATCH_TOKEN_TRIES if earlier else None):
+        if STATS["tokens_sent"] and not STATS.get("suspended"):
+            note_token_fails(STATS["tokens_sent"])
         if STATS.get("suspended"):
             nif = step_routes(prefer=pre)
             finish(True, t0, "VPN is suspended (you paused it in Ivanti) - press Resume there.",
@@ -3816,6 +4101,9 @@ def mode_connect(routes_only=False, watch=False):
 def mode_off():
     need_admin()
     t0 = time.perf_counter()
+    if not ONE.acquire():
+        say("another VPN Tool window is watching and will add the routes again - stop it there first (Esc)",
+            WHITE, YELLOW)
     s = Step("Routes", "remove", "Cleaning")
     try:
         rows = tool_routes(forward_table())
@@ -4017,6 +4305,15 @@ def file_version(path):
         return "?"
 
 
+def config_summary() -> str:
+    """config.txt for a bug report: no company networks, no proxy address."""
+    values, problems = read_config()
+    said = [f"{name} = " + (f"({len(values[const])} networks)" if const == "KEEP_ON_VPN" else
+                            "(set)" if const == "PROXY" else as_text(values[const]))
+            for name, const, *_ in OPTIONS if const in values]
+    return "; ".join(said + problems) or "all default"
+
+
 def report_summary(windows):
     """[(label, value)] - what a bug report always needs."""
     def safe(fn):
@@ -4049,6 +4346,7 @@ def report_summary(windows):
         ("adapters", safe(lambda: "; ".join(sorted({r.descr for r in adapters()
                                                     if r.dwOperStatus == IF_OPER_OPERATIONAL})))),
         ("settings", json.dumps(keep, sort_keys=True)),
+        ("config", safe(config_summary)),
     ]
 
 
@@ -4175,6 +4473,52 @@ def mode_rollback():
     out()
 
 
+def show_config(values, problems):
+    out(f"  {fg(GREY)}settings  {CONFIG_FILE}{RESET}")
+    for k, (name, const, _, _, _) in enumerate(OPTIONS):
+        br = "└" if k == len(OPTIONS) - 1 and not problems else "├"
+        yours, val = const in values, as_text(values.get(const, DEFAULTS[const])) or "none"
+        out(cut_ansi(f"  {fg(GREY)}{br}{RESET} {fg(ACCENT if yours else GREY)}{name:<23}{RESET}"
+                     + (val if yours else f"{fg(GREY)}{val}{RESET}"), cols() - 1))
+    for k, p in enumerate(problems):
+        out(f"  {fg(GREY)}{'└' if k == len(problems) - 1 else '├'}{RESET} {fg(YELLOW)}{p}{RESET}")
+    out()
+
+
+def mode_config():
+    """Open config.txt in the editor, then check what was saved."""
+    old = ""
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        with open(CONFIG_FILE, encoding="utf-8-sig") as f:
+            old = f.read()
+    new = config_text(old)
+    if new != old and (old or not os.path.exists(CONFIG_FILE) or not os.path.getsize(CONFIG_FILE)):
+        try:
+            os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+            with open(CONFIG_FILE, "w", encoding="utf-8", newline="\r\n") as f:
+                f.write(new)
+        except OSError as e:
+            say(f"couldn't write {CONFIG_FILE}: {e}", RED)
+            return
+    show_config(*read_config())
+    if not msvcrt:
+        return
+    try:
+        subprocess.Popen(["notepad.exe", CONFIG_FILE])
+    except OSError as e:
+        say(f"couldn't open Notepad ({e}) - open the file yourself", YELLOW)
+    prompt_line(f"  {fg(ACCENT)}?{RESET} Change and save it in Notepad, then press any key here to check it")
+    msvcrt.getwch()
+    out("\r" + CLR)
+    values, problems = read_config()
+    show_config(values, problems)
+    if problems:
+        say("Some lines can't be used - those settings keep their default.", WHITE, YELLOW)
+    else:
+        say("All fine - it counts from the next start of  vpn.", WHITE, GREEN)
+    out()
+
+
 def mode_profile():
     s = Step("Profile", "choose", "Choosing")
     profile, names = pick_profile(s, force=True)
@@ -4270,7 +4614,7 @@ def install_fast(s, target):
         s.note(f"Python found: {py}")
         s.update("installing pywinauto, pyotp, keyring for it (one time)")
         r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q",
-                            *PIP_EXTRA_ARGS, "pywinauto", "pyotp", "keyring"],
+                            *pip_args(), "pywinauto", "pyotp", "keyring"],
                            capture_output=True, text=True, env=clean_env(), creationflags=CREATE_NO_WINDOW)
         if r.returncode == 0:
             s.update("preparing UI automation (one time)")
@@ -4399,6 +4743,7 @@ def mode_help():
             ("vpn off", "remove the routes"),
             ("vpn setup", "save the TOTP secret"),
             ("vpn profile", "choose which Ivanti connection to use"),
+            ("vpn config", "change settings (they stay when you update)"),
             ("vpn install", "create the Win+R launchers (vpn, vpnoff)"),
             ("vpn update", "update to the latest version from GitHub"),
             ("vpn rollback", "go back to the version before the last update"),
@@ -4418,7 +4763,7 @@ MODES = {"connect": "connect + split-tunnel", "watch": "connect + watch & auto-r
          "off": "remove routes", "setup": "save TOTP secret", "inspect": "inspect Ivanti",
          "profile": "choose Ivanti connection", "install": "create Win+R launchers",
          "update": "update from GitHub", "rollback": "back to the previous version",
-         "report": "collect a bug report",
+         "report": "collect a bug report", "config": "change settings",
          "help": "help"}
 
 
@@ -4560,6 +4905,7 @@ def main():
     with contextlib.suppress(Exception):
         note_installed_version()
     maybe_move_to_terminal(mode)
+    apply_config()
     apply_saved_accent()
     clear_screen()
     welcome(MODES[mode])
@@ -4572,7 +4918,7 @@ def main():
     try:
         {"connect": mode_connect, "watch": lambda: mode_connect(watch=True), "routes": lambda: mode_connect(routes_only=True),
          "off": mode_off, "setup": mode_setup, "profile": mode_profile, "install": mode_install, "update": mode_update, "inspect": mode_inspect,
-         "report": mode_report, "rollback": mode_rollback,
+         "report": mode_report, "rollback": mode_rollback, "config": mode_config,
          "help": mode_help}[mode]()
     except KeyboardInterrupt:
         if Step.current and not Step.current.done:
@@ -4588,7 +4934,7 @@ def main():
     finally:
         out(CURSOR_SHOW if VT else "", end="")
     if mode in ("update", "rollback", "report", "setup", "profile", "install", "help",
-                "inspect") and own_window():
+                "inspect", "config") and own_window():
         hold_open()
 
 

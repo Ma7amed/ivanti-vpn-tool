@@ -130,6 +130,7 @@ The secret is stored in **Windows Credential Manager** (per user), never in a fi
 | `vpn off` / `vpnoff` | Remove the routes again | ✔ |
 | `vpn setup` | Save / replace the TOTP secret | |
 | `vpn profile` | Choose which Ivanti connection to use | |
+| `vpn config` | Change settings (they stay when you update) | |
 | `vpn install` | Create the `Win + R` launchers (`vpn`, `vpnoff`) | |
 | `vpn update` | Update to the latest version from GitHub | |
 | `vpn rollback` | Go back to the version before the last update | |
@@ -142,7 +143,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-  VPN TOOL   v20261230.4
+  VPN TOOL   v20261231
              connect + split-tunnel
              github.com/Ma7amed/ivanti-vpn-tool
   ───────────────────────────────────────────────────────────
@@ -180,22 +181,25 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 
 - **Login** uses Windows UI Automation to read Ivanti's controls by name and ID and press them directly — the windows don't need to be visible or focused.
 - **Codes** are generated locally from your secret (RFC 6238 TOTP), exactly like your authenticator app.
-- **Routes**: all public IPv4 space (51 prefixes) goes via your Wi-Fi gateway; private ranges (10/8, 172.16/12, 192.168/16, …) and anything in `KEEP_ON_VPN` stay on the VPN.
+- **Routes**: all public IPv4 space (51 prefixes) goes via your Wi-Fi gateway; private ranges (10/8, 172.16/12, 192.168/16, …) and anything in `keep_on_vpn` (`vpn config`) stay on the VPN.
 
 ## Configuration
 
-Settings are constants at the top of `vpn.py`. The most useful ones:
+Run **`vpn config`**: it opens `%APPDATA%\VPNTool\config.txt` in Notepad, with every setting explained, and checks what you saved. Your settings stay when you update, and count from the next start of `vpn`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `IVANTI_UI` | `"auto"` | `"classic"` / `"newux"` to force Ivanti's UI mode |
-| `KEEP_ON_VPN` | `[]` | Company **public** ranges that must go through the VPN |
-| `WATCH_INTERVAL` | `10` | Seconds between checks in watch mode |
-| `WATCH_MAX_TOKEN_FAILS` | `2` | Failed logins per hour before watch mode stops (lockout protection) |
-| `ROUTES_BEFORE_CONNECT` | `True` | Add routes before connecting (no internet gap) |
-| `FOCUS_GUARD` | `True` | Hand the keyboard back when Ivanti grabs it |
-| `ACCENT_NAME` | `"random"` | `"claude"`, `"lavender"`, `"sky"` or `"rose"` |
-| `PIP_EXTRA_ARGS` | `[]` | e.g. `["--proxy", "http://proxy:8080"]` for first-run installs |
+| `keep_on_vpn` | none | Company **public** networks that must go through the VPN, e.g. `203.0.113.0/24, 198.51.100.7` |
+| `watch_interval` | `10` | Seconds between checks in watch mode |
+| `session_warn_minutes` | `10` | Warn this long before the server ends the session |
+| `on_existing_session` | `replace` | "Session already running": `replace` the old one, or `keep` it and cancel |
+| `ivanti_ui` | `auto` | `classic` / `newux` to force Ivanti's UI mode |
+| `routes_before_connect` | `yes` | Add routes before connecting (no internet gap) |
+| `minimize_ivanti` | `yes` | Minimize Ivanti's window once connected |
+| `focus_guard` | `yes` | Hand the keyboard back when Ivanti grabs it |
+| `proxy` | none | e.g. `http://proxy:8080`, for updates and first-run installs |
+
+The lockout protection is fixed on purpose: watch mode stops after 2 failed logins with a code within an hour, counted across windows and restarts.
 
 Per-user choices (selected connection, *keep watching* answer) live in `%APPDATA%\VPNTool\vpn_settings.json`; the log is `%APPDATA%\VPNTool\vpn.log`.
 
