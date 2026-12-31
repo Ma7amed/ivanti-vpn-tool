@@ -49,7 +49,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261231"
+TOOL_VERSION = "20261231.2"
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
 
@@ -1969,6 +1969,7 @@ def _opt_word(*words):
         if text.lower() in words:
             return text.lower()
         problem("needs " + " or ".join(words))
+    parse.choices = words
     return parse
 
 
@@ -1976,6 +1977,9 @@ def _opt_yes(text, problem):
     if text.lower() in ("yes", "no", "true", "false", "on", "off", "1", "0"):
         return text.lower() in ("yes", "true", "on", "1")
     problem("needs yes or no")
+
+
+_opt_yes.choices = ("yes", "no")
 
 
 def _opt_proxy(text, problem):
@@ -1987,7 +1991,7 @@ def _opt_proxy(text, problem):
 # name in config.txt, the constant it sets, how to read it, example (if it has no default), explanation
 OPTIONS = [
     ("keep_on_vpn", "KEEP_ON_VPN", _opt_nets, "203.0.113.0/24, 198.51.100.7",
-     "Company PUBLIC addresses that must go through the VPN, separated by commas.\n"
+     "Company PUBLIC addresses that must go through the VPN, separated by commas\n"
      "(Private ones - 10.x, 172.16-31.x, 192.168.x - always do.)"),
     ("watch_interval", "WATCH_INTERVAL", _opt_number(5, 300), "", "Seconds between checks while watching (5 - 300)."),
     ("session_warn_minutes", "SESSION_WARN_MINUTES", _opt_number(1, 60), "",
@@ -2007,18 +2011,23 @@ DEFAULTS = {const: globals()[const] for _, const, *_ in OPTIONS}
 CONFIG_PROBLEMS = []
 
 
+def config_file_text() -> str:
+    """config.txt as it is ("" = there is none); Notepad may have saved it in any encoding."""
+    try:
+        with open(CONFIG_FILE, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return ""
+    try:
+        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", "replace")
+    return "\n".join(text.splitlines())
+
+
 def read_config(text=None):
     """({constant: value}, [problems]). A line that can't be used is reported and its default stays."""
-    if text is None:
-        try:
-            with open(CONFIG_FILE, "rb") as f:
-                raw = f.read()
-        except OSError:
-            return {}, []
-        try:
-            text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp1252", "replace")
+    text = config_file_text() if text is None else text
     known = {name: (const, parse) for name, const, parse, _, _ in OPTIONS}
     values, problems = {}, []
     for n, line in enumerate(text.splitlines(), 1):
@@ -2053,17 +2062,31 @@ def as_text(value) -> str:
     return ", ".join(value) if isinstance(value, list) else str(value)
 
 
-def config_text(old="") -> str:
-    """The file for the editor: what you have, plus a commented block for every setting it lacks."""
-    text = old.rstrip() + "\n" if old.strip() else (
-        "# VPN Tool settings - they stay when you update.\n"
-        "# To change one: remove the # in front of it, change the value and save this file.\n"
-        "# It counts from the next start of  vpn.\n")
-    for name, const, _, example, about in OPTIONS:
-        if not re.search(rf"^\s*#?\s*{name}\s*=", text, re.M | re.I):
-            text += "\n" + "".join(f"# {x}\n" for x in about.split("\n"))
-            text += f"#{name} = {as_text(DEFAULTS[const]) or example}\n"
-    return text
+def config_with(text, name, value) -> str:
+    """config.txt with one setting changed (value "" = back to its default). All other lines stay."""
+    if not text.strip():
+        text = "# VPN Tool settings - change them with  vpn config\n"
+    lines, at = text.splitlines(), None
+    for active in (True, False):                         # your line, or else the commented one
+        mine = [k for k, x in enumerate(lines)
+                if re.match(rf"\s*{'' if active else '#'}\s*{name}\s*=", x, re.I)]
+        if mine:
+            at = mine[0]
+            lines = [x for k, x in enumerate(lines) if k not in mine]
+            break
+    if value:
+        lines.insert(len(lines) if at is None else at, f"{name} = {value}")
+    return "\n".join(lines) + "\n"
+
+
+def save_option(name, value):
+    """Write one setting to config.txt; OSError if that's not possible."""
+    text = config_with(config_file_text(), name, value)
+    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+    tmp = CONFIG_FILE + ".new"
+    with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write(text)
+    os.replace(tmp, CONFIG_FILE)
 
 
 def pip_args():
@@ -4473,50 +4496,124 @@ def mode_rollback():
     out()
 
 
-def show_config(values, problems):
-    out(f"  {fg(GREY)}settings  {CONFIG_FILE}{RESET}")
-    for k, (name, const, _, _, _) in enumerate(OPTIONS):
-        br = "└" if k == len(OPTIONS) - 1 and not problems else "├"
-        yours, val = const in values, as_text(values.get(const, DEFAULTS[const])) or "none"
-        out(cut_ansi(f"  {fg(GREY)}{br}{RESET} {fg(ACCENT if yours else GREY)}{name:<23}{RESET}"
-                     + (val if yours else f"{fg(GREY)}{val}{RESET}"), cols() - 1))
-    for k, p in enumerate(problems):
-        out(f"  {fg(GREY)}{'└' if k == len(problems) - 1 else '├'}{RESET} {fg(YELLOW)}{p}{RESET}")
-    out()
+class ConfigScreen:
+    """vpn config: the list of settings. Every change is saved at once."""
+
+    def __init__(self):
+        self.at, self.typed, self.error, self.note = 0, None, "", ""
+        self.changed, self.height = False, 0
+
+    def option(self):
+        name, const, parse, example, about = OPTIONS[self.at]
+        return name, const, parse, example, about
+
+    def lines(self):
+        values, problems = read_config()
+        rows = [f"  {fg(GREY)}settings{RESET}"]
+        for k, (name, const, _, _, _) in enumerate(OPTIONS):
+            here, yours = k == self.at, const in values
+            val = as_text(values.get(const, DEFAULTS[const])) or "none"
+            label = name.replace("_", " ")
+            br = "└" if k == len(OPTIONS) - 1 else "├"
+            mark = f"{fg(ACCENT)}{G['arrow']} {BOLD}" if here else "  "
+            shown = f"{val}{RESET}" if yours else f"{fg(GREY)}{val}{RESET}"
+            if here and self.typed is not None:
+                shown = f"{fg(ACCENT)}{self.typed[-max(10, cols() - 34):]}▏{RESET}"
+            rows.append(f"  {fg(GREY)}{br}{RESET} {mark}{label:<22}{RESET} {shown}"
+                        + (f"  {fg(ACCENT)}● changed{RESET}" if yours and self.typed is None else ""))
+        _, _, parse, example, about = self.option()
+        rows += [""] + [f"  {x}" for part in about.split("\n") for x in textwrap.wrap(part, max(30, cols() - 4))]
+        if example:
+            rows.append(f"  {fg(GREY)}example: {example}{RESET}")
+        rows += [""] + [f"  {fg(YELLOW)}● config.txt {p}{RESET}" for p in problems]
+        if self.error:
+            rows.append(f"  {fg(RED)}● {self.error}{RESET}")
+        elif self.note:
+            rows.append(f"  {fg(GREEN)}●{RESET} {self.note}")
+        if self.typed is not None:
+            keys = "enter to save · esc to cancel · empty = default"
+        else:
+            keys = "↑/↓ choose · enter to change · d for default · esc to close"
+        return rows + ["", f"  {fg(GREY)}{keys}{RESET}"]
+
+    def draw(self):
+        rows = [cut_ansi(x, cols() - 1) + CLR for x in self.lines()]
+        up = f"\x1b[{self.height - 1}A" if self.height > 1 else ""
+        with contextlib.suppress(OSError):
+            if os.get_terminal_size().lines < len(rows) + 7:       # small window: no room for the logo
+                up = "\x1b[2J\x1b[H"
+        out(f"{up}\r" + "\n".join(rows) + "\x1b[J", end="")
+        self.height = len(rows)
+
+    def save(self, value):
+        name, const, *_ = self.option()
+        try:
+            save_option(name, value)
+        except OSError as e:
+            self.error = f"couldn't save it: {e}"
+            return
+        now = as_text(read_config()[0].get(const, DEFAULTS[const])) or "none"
+        self.note = f"saved: {name.replace('_', ' ')} = {now}" + ("" if value else " (default)")
+        self.typed, self.changed = None, True
+
+    def key(self, k) -> bool:
+        """Handle one key; False = close."""
+        name, const, parse, *_ = self.option()
+        self.error = ""
+        if self.typed is not None:                       # typing a value
+            if k == "esc":
+                self.typed = None
+            elif k == "enter":
+                why = []
+                got = parse(self.typed.strip(), why.append) if self.typed.strip() else None
+                if why:
+                    self.error = why[0].replace(" - skipped", "")
+                else:
+                    self.save("" if got is None else as_text(got))
+            elif k in ("\x08", "\x7f"):
+                self.typed = self.typed[:-1]
+            elif len(k) == 1 and k.isprintable():
+                self.typed += k
+            return True
+        self.note = ""
+        if k == "esc":
+            return False
+        if k in ("up", "down"):
+            self.at = (self.at + (1 if k == "down" else -1)) % len(OPTIONS)
+        elif k in ("d", "D"):
+            self.save("")
+        elif k == "enter":
+            value = as_text(read_config()[0].get(const, DEFAULTS[const]))
+            choices = getattr(parse, "choices", None)
+            if choices:                                  # yes / no and the like: just the next one
+                self.save(choices[(choices.index(value) + 1) % len(choices)])
+            else:
+                self.typed = value
+        return True
 
 
 def mode_config():
-    """Open config.txt in the editor, then check what was saved."""
-    old = ""
-    with contextlib.suppress(OSError, UnicodeDecodeError):
-        with open(CONFIG_FILE, encoding="utf-8-sig") as f:
-            old = f.read()
-    new = config_text(old)
-    if new != old and (old or not os.path.exists(CONFIG_FILE) or not os.path.getsize(CONFIG_FILE)):
-        try:
-            os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-            with open(CONFIG_FILE, "w", encoding="utf-8", newline="\r\n") as f:
-                f.write(new)
-        except OSError as e:
-            say(f"couldn't write {CONFIG_FILE}: {e}", RED)
-            return
-    show_config(*read_config())
-    if not msvcrt:
+    """Show the settings and change them with the keyboard."""
+    if not (msvcrt and VT):                              # no live screen here: just show them
+        values, problems = read_config()
+        for name, const, *_ in OPTIONS:
+            say(f"{name} = {as_text(values.get(const, DEFAULTS[const])) or 'none'}")
+        for p in problems:
+            say(p, YELLOW)
+        say(f"change them in {CONFIG_FILE}", GREY)
         return
-    try:
-        subprocess.Popen(["notepad.exe", CONFIG_FILE])
-    except OSError as e:
-        say(f"couldn't open Notepad ({e}) - open the file yourself", YELLOW)
-    prompt_line(f"  {fg(ACCENT)}?{RESET} Change and save it in Notepad, then press any key here to check it")
-    msvcrt.getwch()
-    out("\r" + CLR)
-    values, problems = read_config()
-    show_config(values, problems)
-    if problems:
-        say("Some lines can't be used - those settings keep their default.", WHITE, YELLOW)
-    else:
-        say("All fine - it counts from the next start of  vpn.", WHITE, GREEN)
-    out()
+    screen = ConfigScreen()
+    out(CURSOR_HIDE, end="")
+    screen.draw()
+    while screen.key(read_key()):
+        screen.draw()
+    out("\n")
+    if screen.changed:
+        say("Saved. Already watching? Start  vpn  again and press y to use it now.",
+            WHITE, GREEN)
+        out()
+        if own_window():
+            time.sleep(3)
 
 
 def mode_profile():
@@ -4934,7 +5031,7 @@ def main():
     finally:
         out(CURSOR_SHOW if VT else "", end="")
     if mode in ("update", "rollback", "report", "setup", "profile", "install", "help",
-                "inspect", "config") and own_window():
+                "inspect") and own_window():
         hold_open()
 
 

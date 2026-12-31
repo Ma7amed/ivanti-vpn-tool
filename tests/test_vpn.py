@@ -747,17 +747,55 @@ class ConfigTest(unittest.TestCase):
                          ["line 1", "line 2", "line 3", "line 4", "line 5", "line 5", "line 5", "line 6"])
         self.assertNotIn("vpn.example.com", " ".join(problems))           # problems end up in reports
 
-    def test_the_template(self):
-        text = vpn.config_text()
-        self.assertEqual(vpn.read_config(text), ({}, []))                 # as delivered: all default
-        self.assertEqual(vpn.config_text(text), text)
-        on = "\n".join(x[1:] if re.match(r"#\w+ = ", x) else x for x in text.splitlines())
-        values, problems = vpn.read_config(on)
-        self.assertEqual((len(values), problems), (len(vpn.OPTIONS), []))  # every example is valid
-        mine = "watch_interval = 20\n"                                    # a file from an older version
-        self.assertTrue(vpn.config_text(mine).startswith(mine))
-        self.assertEqual(vpn.config_text(mine).count("watch_interval ="), 1)
-        self.assertIn("#proxy", vpn.config_text(mine))
+    def test_every_example_and_default_is_valid(self):
+        for name, const, parse, example, _ in vpn.OPTIONS:
+            text = vpn.as_text(vpn.DEFAULTS[const]) or example
+            values, problems = vpn.read_config(f"{name} = {text}")
+            self.assertEqual((list(values), problems), ([const], []))
+
+    def test_changing_one_line_keeps_the_rest(self):
+        mine = "# my notes\nfocus_guard = no\n\n#proxy = http://x\nwatch_interval = 20\n"
+        text = vpn.config_with(mine, "watch_interval", "30")
+        self.assertEqual(text, mine.replace("20", "30"))
+        self.assertEqual(vpn.config_with(mine, "proxy", "http://p:1"), mine.replace("#proxy = http://x", "proxy = http://p:1"))
+        self.assertEqual(vpn.read_config(vpn.config_with(mine, "focus_guard", ""))[0], {"WATCH_INTERVAL": 20})
+        self.assertIn("ivanti_ui = classic\n", vpn.config_with("", "ivanti_ui", "classic"))
+
+    def screen(self, *keys, before=""):
+        """vpn config with these keys -> (settings afterwards, everything that was drawn)."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sub", "config.txt")
+            if before:
+                os.makedirs(os.path.dirname(path))
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(before)
+            todo, drawn = list(keys) + ["esc"], []
+            with mock.patch.multiple(vpn, CONFIG_FILE=path, msvcrt=object(), VT=True, read_key=lambda: todo.pop(0),
+                                     out=lambda text="", end="": drawn.append(text), own_window=lambda: False,
+                                     cols=lambda: 100):
+                vpn.mode_config()
+                self.assertEqual(todo, [])
+                self.assertEqual(os.path.exists(path), bool(before) or "enter" in keys or "d" in keys)
+                return vpn.read_config()[0], vpn.ANSI_RE.sub("", "".join(drawn))
+
+    def test_the_screen(self):
+        names = [o[0] for o in vpn.OPTIONS]
+        go = lambda name: ["down"] * names.index(name)
+        self.assertEqual(self.screen()[0], {})                              # only looking: no file
+        self.assertEqual(self.screen(*go("focus_guard"), "enter")[0], {"FOCUS_GUARD": False})
+        self.assertEqual(self.screen("down", "enter", "\x08", "\x08", "3", "0", "enter")[0], {"WATCH_INTERVAL": 30})
+        self.assertEqual(self.screen("enter", *"203.0.113.0/24, 198.51.100.7", "enter")[0],
+                         {"KEEP_ON_VPN": ["203.0.113.0/24", "198.51.100.7/32"]})
+        self.assertEqual(self.screen("down", "d", before="watch_interval = 30")[0], {})
+        self.assertEqual(self.screen("down", "enter", "9", "esc", before="watch_interval = 30")[0], {"WATCH_INTERVAL": 30})
+
+    def test_the_screen_refuses_mistakes(self):
+        values, drawn = self.screen("down", "enter", "0", "0", "enter", "esc", before="watch_interval = 30")
+        self.assertEqual(values, {"WATCH_INTERVAL": 30})
+        self.assertIn("needs a whole number from 5 to 300", drawn)
+        values, drawn = self.screen("enter", *"203.0.113.0/24, nonsense", "enter", "esc", before="watch_interval = 30")
+        self.assertEqual(values, {"WATCH_INTERVAL": 30})
+        self.assertIn("entry 2 isn't a network", drawn)
 
     def test_reaches_the_routes(self):
         with tempfile.TemporaryDirectory() as d:

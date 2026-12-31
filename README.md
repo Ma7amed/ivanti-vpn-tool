@@ -143,7 +143,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-  VPN TOOL   v20261231
+  VPN TOOL   v20261231.2
              connect + split-tunnel
              github.com/Ma7amed/ivanti-vpn-tool
   ───────────────────────────────────────────────────────────
@@ -185,7 +185,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 
 ## Configuration
 
-Run **`vpn config`**: it opens `%APPDATA%\VPNTool\config.txt` in Notepad, with every setting explained, and checks what you saved. Your settings stay when you update, and count from the next start of `vpn`.
+Run **`vpn config`**: a list of the settings. `↑`/`↓` choose, `Enter` changes, `D` goes back to the default, `Esc` closes. Changes are saved at once and count from the next start of `vpn`. They stay when you update (they are in `%APPDATA%\VPNTool\config.txt`, a plain text file with `name = value` lines).
 
 | Setting | Default | Meaning |
 |---|---|---|

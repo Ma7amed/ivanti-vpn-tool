@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20261231.2] - 2026-12-31
+- `vpn config` is now a list in the terminal: arrow keys to choose, Enter to change, `d` for the default. Each setting is explained, mistakes are refused before they are saved. No Notepad and no `#` lines any more (a config.txt you already have still counts)
+
 ## [20261231] - 2026-12-31
 - Only one window logs in and watches. A second `vpn` says so and offers to take over; the other one then stops watching, the VPN stays up. Before, two windows could both start a login after a drop
 - Lockout protection counts failed codes across windows and restarts of the tool. After a failed one, a manual start sends one code at most for the next hour. No code is ever sent twice, even by two windows
