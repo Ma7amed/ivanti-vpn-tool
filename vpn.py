@@ -50,7 +50,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20270101"
+TOOL_VERSION = "20270101.2"
 LAUNCHER_VERSION = 3         # raise it when launcher/vpnlauncher.c changes: installed copies then fetch it
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
@@ -2653,9 +2653,17 @@ class Busy(Exception):
         self.wait = wait
 
 
+READ_IDLE = 30               # the session time is only read with the mouse after this many idle seconds
+_READING = {"on": False, "clicked": False}
+
+
 def _click_if_visible(ctl, hwnd):
     """A real click, only if that spot really shows Ivanti (never into a window covering it).
     If it's covered, Ivanti comes to the front for the click and goes back behind afterwards."""
+    if _READING["on"]:                                           # only nice to have: never while you type
+        if idle_seconds() < READ_IDLE and not _READING["clicked"]:
+            raise Busy
+        _READING["clicked"] = True
     u32 = ctypes.windll.user32
     x, y = (ctl.rect[0] + ctl.rect[2]) // 2, ctl.center_y()
     u32.WindowFromPoint.argtypes, u32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
@@ -2686,8 +2694,11 @@ def _click_if_visible(ctl, hwnd):
         if raised:
             time.sleep(0.15)                                     # let the click arrive first
             u32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, keep)          # HWND_NOTOPMOST
-            if mine and mine != hwnd:
-                u32.SetForegroundWindow(mine)
+        if mine and mine != hwnd:                                # the click gave Ivanti the keyboard
+            if not raised:
+                time.sleep(0.15)
+            u32.SetForegroundWindow(mine)
+            if raised:
                 u32.SetWindowPos(hwnd, mine, 0, 0, 0, 0, keep)                   # right behind your window
 
 
@@ -3298,9 +3309,10 @@ def read_session(profile, names):
     if os.name != "nt" or not profile or screen_unavailable():
         return None
     guard = None
+    _READING.update(on=True, clicked=False)
     try:
         _iuia()
-        if "click" in (best_way("Advanced Details"), best_way("Connection Details")) and idle_seconds() < 2 \
+        if "click" in (best_way("Advanced Details"), best_way("Connection Details")) and idle_seconds() < READ_IDLE \
                 and ctypes.windll.user32.FindWindowW("ApplicationFrameWindow", MAIN_TITLE):
             raise Busy                                   # before touching (or restoring) the window
         hwnd = find_newux_hwnd()
@@ -3318,6 +3330,7 @@ def read_session(profile, names):
         log(f"couldn't read the session time: {type(e).__name__}: {e}")
         return None
     finally:
+        _READING["on"] = False
         if guard:
             guard.stop()
 
@@ -3539,11 +3552,12 @@ class SessionTimer:
         self.limit = None                                # its full length, if that's certain
         self.approx = False                              # end remembered, not confirmed by Ivanti
         self.waiting = False                             # to be read when you're not using the mouse
+        self.covered = 0                                 # tries in vain: another window is always on top
         self.warned, self.reads, self.next_read = False, 0, 0.0
 
     def connected(self, login=None):
         """A session is up. `login`: when it began, if we logged in ourselves."""
-        self.end, self.login, self.approx, self.waiting = None, login, False, False
+        self.end, self.login, self.approx, self.waiting, self.covered = None, login, False, False, 0
         self.warned, self.reads, self.next_read = False, 0, 0.0
         self.limit = (load_settings().get("server_limits") or {}).get(self.profile)
         if login and self.limit:                         # nothing to ask
@@ -3577,11 +3591,18 @@ class SessionTimer:
             if str(e):
                 log(f"session time: {e} - trying again later")
             self.reads, self.next_read, self.waiting = self.reads - 1, time.time() + e.wait, True
+            self.covered += bool(str(e))
+            if self.covered >= 3:                        # every try is visible for a moment: enough
+                log("session time: giving up for this session")
+                self.reads, self.waiting = 2, False
         else:
             self.waiting = False
         finally:
             if DASH:
                 DASH.act = None
+            if _READING["clicked"]:
+                _READING["clicked"] = False
+                say("read the session time in Ivanti (with the mouse, while you were idle)", GREY, GREY)
 
     def _learned(self, found):
         if not found:

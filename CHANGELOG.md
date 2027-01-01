@@ -2,6 +2,9 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20270101.2] - 2027-01-01
+- Fixed: reading the session time could take the keyboard away while you were writing. It counted a pause of 2 seconds as "idle", and repeated every minute when another window covered Ivanti. Now it waits for 30 idle seconds, gives the keyboard back in every case, stops after 3 tries, and says so under Recent when it used the mouse
+
 ## [20270101] - 2027-01-01
 - `c` also works while the tool waits for the next try: it tries again at once. The bottom line says what `c` does at the moment
 - Lid closed or screen off: noticed on more laptops (four Windows signals instead of one). If Ivanti's window still doesn't react, that no longer counts as a failed login: the tool doesn't give up after 5 tries, and tries again as soon as you're back

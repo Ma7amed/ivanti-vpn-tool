@@ -470,7 +470,7 @@ class SessionTest(unittest.TestCase):
     # ---- the real watch loop on a simulated clock
     def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0,
               suspend=None, fail_logins=False, take_over=None,
-              update=None, resume=None, dead=None, no_login=None, back=()):
+              update=None, resume=None, dead=None, no_login=None, back=(), read=None):
         clock = Clock()
         self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
@@ -513,7 +513,7 @@ class SessionTest(unittest.TestCase):
                 vpnstate["since"], vpnstate["cuts"] = None, vpnstate["cuts"] + 1
             return disconnects
 
-        def read(profile, names):
+        def ivanti_says(profile, names):
             self.asked += 1
             if self.asked <= busy:
                 raise vpn.Busy
@@ -558,7 +558,7 @@ class SessionTest(unittest.TestCase):
                                    getwch=lambda: keys.pop(0)[1])
         with mock.patch.multiple(
                 vpn, time=clock, msvcrt=kb, DASH=Screen(), WATCHING=False, tunnel_adapter=adapter, step_vpn=step_vpn,
-                disconnect_ivanti=disconnect, read_session=read, classic_read_session=lambda p: None,
+                disconnect_ivanti=disconnect, read_session=read or ivanti_says, classic_read_session=lambda p: None,
                 ivanti_profiles=lambda: [("Office", "vpn.example.com")], load_settings=lambda: settings,
                 save_settings=lambda **kw: settings.update(kw), start_display_watch=lambda: None,
                 screen_unavailable=lambda: "", reach_check=lambda h: (True, ""), vpn_server_host=lambda *a: "x",
@@ -750,6 +750,15 @@ class SessionTest(unittest.TestCase):
         self.watch(limit=600, hours=3, fail_logins=True, back=[650, 660, 670])
         self.assertGreater(self.vpnstate["logins"][1] - self.vpnstate["logins"][0], vpn.WATCH_BACKOFF[0])
 
+    def test_a_covered_ivanti_is_not_tried_forever(self):
+        tries = []
+
+        def read(profile, names):
+            tries.append(1)
+            raise vpn.Busy("covered by another window", wait=60)
+        self.watch(hours=5, start_now=False, read=read)
+        self.assertEqual(len(tries), 3)
+
     def test_hands_over_to_another_window(self):
         texts = self.watch(hours=1, take_over=600)
         self.assertIs(self.result, True)
@@ -913,6 +922,29 @@ class ConfigTest(unittest.TestCase):
                     os.remove(path)
                     vpn.apply_config()
         self.assertTrue(any(ipaddress.ip_address("203.0.113.9") in n for n in vpn.wanted_routes()))
+
+
+class ClickTest(unittest.TestCase):
+    """Reading the session time must never take the keyboard from somebody who is writing."""
+
+    def test_not_during_a_short_pause(self):
+        ctl = types.SimpleNamespace(rect=(0, 0, 10, 10), center_y=lambda: 5)
+        for idle in (0, 2, 29):
+            with mock.patch.multiple(vpn, _READING={"on": True, "clicked": False}, idle_seconds=lambda: idle), \
+                    mock.patch.object(vpn.ctypes, "windll", create=True) as win, self.assertRaises(vpn.Busy):
+                vpn._click_if_visible(ctl, 1)
+            self.assertEqual(win.mock_calls, [])                  # nothing touched at all
+
+    def test_the_keyboard_goes_back(self):
+        ctl = types.SimpleNamespace(rect=(0, 0, 10, 10), center_y=lambda: 5)
+        for on_top in (True, False):
+            with mock.patch.multiple(vpn, _READING={"on": True, "clicked": False}, idle_seconds=lambda: 99), \
+                    mock.patch.object(vpn.time, "sleep"), mock.patch.object(vpn.ctypes, "windll", create=True) as win:
+                u = win.user32
+                u.GetForegroundWindow.return_value = 7            # your editor
+                u.GetAncestor.side_effect = [1] if on_top else [7, 1]
+                vpn._click_if_visible(ctl, 1)
+            u.SetForegroundWindow.assert_called_once_with(7)
 
 
 class ScreenTest(unittest.TestCase):
