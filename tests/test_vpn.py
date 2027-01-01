@@ -198,6 +198,17 @@ class LoginTest(unittest.TestCase):
             self.login([("nx_select_session", {})], ON_EXISTING_SESSION="keep")
         self.assertEqual(self.ivanti.pressed, ["Cancel"])
 
+    def test_a_window_that_never_reacts(self):
+        with self.assertRaisesRegex(vpn.WindowDead, "details: Office"):
+            self.login([("nx_disconnected", {})], press=lambda c: False)
+        self.assertEqual((self.ivanti.restarts, self.tokens), (1, 0))
+
+    def test_stuck_before_connect_is_cured_by_a_restart(self):
+        real = FakeIvanti.press
+        with mock.patch.object(FakeIvanti, "press", lambda iv, c: bool(iv.restarts) and real(iv, c)):
+            self.login(self.NORMAL)
+        self.assertEqual((self.ivanti.restarts, self.tokens), (1, 1))
+
     def test_suspended_is_left_alone(self):
         with self.assertRaises(vpn.Suspended):
             self.login([("nx_suspended", {})])
@@ -459,7 +470,7 @@ class SessionTest(unittest.TestCase):
     # ---- the real watch loop on a simulated clock
     def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0,
               suspend=None, fail_logins=False, take_over=None,
-              update=None, resume=None):
+              update=None, resume=None, dead=None, no_login=None, back=()):
         clock = Clock()
         self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
@@ -479,7 +490,14 @@ class SessionTest(unittest.TestCase):
             if suspended():
                 vpn.STATS["suspended"] = True
                 return False
+            vpnstate["tries"] = vpnstate.get("tries", []) + [round(clock.now - t0)]
+            if dead and dead[0] <= clock.now - t0 < dead[1]:    # lid closed: Ivanti's window doesn't react
+                clock.sleep(180)
+                vpn.STATS["window_dead"] = True
+                return False
             clock.sleep(20)
+            if no_login and clock.now - t0 < no_login:          # failed before a code was sent
+                return False
             if fail_logins:                                    # a code was sent, but no tunnel
                 vpn.STATS["tokens_sent"] += 1
                 vpnstate["logins"].append(clock.now - t0)
@@ -548,6 +566,7 @@ class SessionTest(unittest.TestCase):
                 step_routes=lambda **kw: nif, step_check=lambda n: None, taskbar=lambda s: None,
                 totp_secret=lambda: "S", TOKEN_FAILS=[], UPDATE=ups, install_update=install,
                 continue_in_new_version=go_on, RESUME=resume or {}, out=lambda *a, **k: None,
+                idle_seconds=lambda: min([999] + [clock.now - t0 - b for b in back if clock.now - t0 >= b]),
                 ONE=types.SimpleNamespace(asked=lambda: take_over is not None and clock.now - t0 >= take_over),
                 STATS={"tokens_sent": 0, "session_start": clock.now if start_now else None}):
             try:
@@ -705,6 +724,31 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(texts[1:-1], [f"Updated v20261231 → v{vpn.TOOL_VERSION} · still watching"])
         self.assertIn("up 2h 00m · session ends " + time.strftime("%H:%M", time.localtime(now + 9000))
                       + " · 2 reconnects", " ".join(self.rows))
+
+    # ---- 1 Jan: the session ended at 8:00 with the lid closed, and c did nothing
+    def test_lid_closed_is_not_a_failure_and_it_tries_when_you_are_back(self):
+        texts = self.watch(limit=600, hours=9, dead=(0, 8 * 3600), back=[8 * 3600 + 100])
+        self.assertIs(self.result, True)                           # never gave up
+        self.assertFalse([t for t in texts if "Reconnect failed" in t])
+        self.assertEqual(len([t for t in texts if "doesn't react" in t]), 1)     # said once, not all night
+        self.assertIn("you're back - trying again", texts)
+        self.assertAlmostEqual(self.vpnstate["logins"][0], 8 * 3600 + 120, delta=5)
+
+    def test_c_tries_again_at_once(self):
+        texts = self.watch(limit=600, hours=1, no_login=900, keys=[(1000, "c")])
+        self.assertIn("trying again (you pressed c)", texts)
+        self.assertAlmostEqual(self.vpnstate["logins"][0], 1020, delta=3)
+        self.watch(limit=600, hours=2, dead=(0, 1000), keys=[(1100, "c")])
+        self.assertAlmostEqual(self.vpnstate["logins"][0], 1120, delta=3)
+
+    def test_c_does_not_weaken_the_lockout_protection(self):
+        self.watch(limit=600, hours=3, fail_logins=True, keys=[(t, "c") for t in range(630, 2000, 7)])
+        self.assertIs(self.result, False)
+        self.assertEqual(len(self.vpnstate["logins"]), vpn.WATCH_MAX_TOKEN_FAILS)
+
+    def test_no_automatic_try_after_a_failed_code(self):
+        self.watch(limit=600, hours=3, fail_logins=True, back=[650, 660, 670])
+        self.assertGreater(self.vpnstate["logins"][1] - self.vpnstate["logins"][0], vpn.WATCH_BACKOFF[0])
 
     def test_hands_over_to_another_window(self):
         texts = self.watch(hours=1, take_over=600)
@@ -869,6 +913,30 @@ class ConfigTest(unittest.TestCase):
                     os.remove(path)
                     vpn.apply_config()
         self.assertTrue(any(ipaddress.ip_address("203.0.113.9") in n for n in vpn.wanted_routes()))
+
+
+class ScreenTest(unittest.TestCase):
+    def dark(self, external=False, idle=999, **signals):
+        with mock.patch.multiple(vpn, _DISPLAY={"signals": {k.replace("_", " "): v for k, v in signals.items()}},
+                                 idle_seconds=lambda: idle, external_monitor=lambda: external):
+            return vpn.screen_dark()
+
+    def test_when_the_screen_counts_as_off(self):
+        self.assertFalse(self.dark())                                      # nothing known: try
+        self.assertFalse(self.dark(console_display=1, lid=1))
+        self.assertFalse(self.dark(console_display=2))                     # only dimmed
+        self.assertTrue(self.dark(console_display=0))
+        self.assertTrue(self.dark(console_display=1, monitor_power=0))     # one is enough
+        self.assertTrue(self.dark(console_display=1, lid=0))               # lid closed, nothing else says so
+        self.assertFalse(self.dark(console_display=1, lid=0, external=True))      # working on a big screen
+        self.assertFalse(self.dark(console_display=0, lid=0, idle=1))      # you're using it: don't block
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_asking_windows(self):
+        self.assertIsInstance(vpn.external_monitor(), bool)
+        vpn.start_display_watch()
+        time.sleep(1)
+        self.assertLessEqual(set(vpn._DISPLAY["signals"]), set(vpn.POWER_SIGNALS))
 
 
 class MoveFileTest(unittest.TestCase):

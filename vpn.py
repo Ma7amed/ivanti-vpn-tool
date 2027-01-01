@@ -41,6 +41,7 @@ import textwrap
 import threading
 from collections import deque
 import time
+import uuid
 import warnings
 from ctypes import wintypes
 
@@ -49,7 +50,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20261231.6"
+TOOL_VERSION = "20270101"
 LAUNCHER_VERSION = 3         # raise it when launcher/vpnlauncher.c changes: installed copies then fetch it
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
@@ -74,6 +75,7 @@ WATCH_PROMPT_SECONDS = 10   # "keep watching?" question at the end; no answer = 
 WATCH_INTERVAL = 10         # seconds between checks while watching
 # Account-lockout protection while watching:
 WATCH_BACKOFF = [60, 120, 300, 600, 900]  # wait before retry #1, #2, ... (seconds)
+WATCH_DEAD_RETRY = 900      # Ivanti's window doesn't react (lid closed?): try again after this many seconds
 WATCH_MAX_FAILS = 5         # stop watching after this many failed reconnects in a row
 WATCH_MAX_TOKEN_FAILS = 2   # stop watching after this many failed logins *with a token* per hour
 WATCH_TOKEN_TRIES = 1       # codes per automatic reconnect (manual runs use MAX_TOKEN_TRIES)       # auto-pick the Wi-Fi interface after this many seconds
@@ -354,6 +356,7 @@ class Dash:
         self.act = None                    # {"verb", "detail", "t0", "row"} while a step runs
         self.idle = ""                     # set while watching
         self.bottom = None                 # footer override (questions, countdowns)
+        self.c_retries = False             # what the key c does right now
         self.panel = None                  # (title, lines) shown instead of "recent"
         self.flash = None                  # (text, until) - a short confirmation in the footer
         self.paused = False
@@ -393,7 +396,8 @@ class Dash:
             if self.flash and time.time() < self.flash[1]:
                 return f"  {self.flash[0]}"
             new = f"{fg(ACCENT)}u to update{RESET}{fg(GREY)} · " if UPDATE.ver else ""
-            return f"  {new}{fg(GREY)}esc to stop · r to redraw · t to change colour · c for a new session{RESET}"
+            c = f"{RESET}{fg(ACCENT)}c to try again now{RESET}{fg(GREY)}" if self.c_retries else "c for a new session"
+            return f"  {new}{fg(GREY)}esc to stop · {c} · r to redraw · t to change colour{RESET}"
         return ""
 
     def _row_line(self, branch, label, width, measure=False):
@@ -600,7 +604,44 @@ class ScreenLocked(StepFailed):
     """Ivanti can't be operated while Windows is locked."""
 
 
-_DISPLAY = {"on": None, "started": False}
+class WindowDead(StepFailed):
+    """Nothing could be pressed in Ivanti's window: no login was started. Typical with the lid closed."""
+
+
+# Windows has several signals for "nobody can see the screen", and not every laptop sends them all
+# (1 Jan: a closed lid without 'console display off'). {signal: 0 = off / closed}
+_DISPLAY = {"signals": {}, "started": False}
+POWER_SIGNALS = {
+    "console display": "6fe69556-704a-47a0-8f24-c28d936fda47",
+    "session display": "2b84c20e-ad23-4ddf-93db-05ffbd7efca5",
+    "monitor power": "02731015-4510-4526-99e6-e5a17ebd1aee",
+    "lid": "ba3e0f4d-b817-4094-a2d1-d56379e6a0f3",
+}
+
+
+def external_monitor() -> bool:
+    """Is a screen other than the laptop's own in use? (True if Windows can't tell.)"""
+    try:
+        u32, n_paths, n_modes = ctypes.windll.user32, ctypes.c_uint32(), ctypes.c_uint32()
+        if u32.GetDisplayConfigBufferSizes(2, ctypes.byref(n_paths), ctypes.byref(n_modes)):       # active ones
+            return True
+        paths = ctypes.create_string_buffer(72 * max(1, n_paths.value))       # DISPLAYCONFIG_PATH_INFO
+        modes = ctypes.create_string_buffer(64 * max(1, n_modes.value))       # DISPLAYCONFIG_MODE_INFO
+        if u32.QueryDisplayConfig(2, ctypes.byref(n_paths), paths, ctypes.byref(n_modes), modes, None):
+            return True
+        own = {0x80000000, 6, 11, 13}                     # internal, LVDS, embedded DisplayPort / UDI
+        return any(int.from_bytes(paths.raw[72 * k + 36:72 * k + 40], "little") not in own
+                   for k in range(n_paths.value))         # targetInfo.outputTechnology
+    except Exception:
+        return True
+
+
+def screen_dark() -> bool:
+    """Display off, or the lid closed with no other screen."""
+    off = {name for name, value in _DISPLAY["signals"].items() if value == 0}
+    if not off or idle_seconds() < 5:                     # you're using it: whatever a signal says
+        return False
+    return off != {"lid"} or not external_monitor()
 
 
 def start_display_watch():
@@ -631,17 +672,16 @@ def start_display_watch():
             class PBS(ctypes.Structure):                 # POWERBROADCAST_SETTING
                 _fields_ = [("PowerSetting", GUIDs), ("DataLength", wintypes.DWORD), ("Data", ctypes.c_ubyte * 4)]
 
-            # GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}
-            disp = GUIDs(0x6FE69556, 0x704A, 0x47A0, (ctypes.c_ubyte * 8)(0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47))
+            guids = {name: GUIDs.from_buffer_copy(uuid.UUID(g).bytes_le) for name, g in POWER_SIGNALS.items()}
 
             def proc(h, msg, wp, lp):
                 if msg == 0x218 and wp == 0x8013:          # WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE
                     p = ctypes.cast(lp, ctypes.POINTER(PBS)).contents
-                    if bytes(p.PowerSetting) == bytes(disp):
-                        on = p.Data[0] != 0                 # 0 off, 1 on, 2 dimmed
-                        if on != _DISPLAY["on"]:
-                            log(f"display {'on' if on else 'off'}")
-                        _DISPLAY["on"] = on
+                    for name, g in guids.items():
+                        if bytes(p.PowerSetting) == bytes(g):      # 0 off / closed, 1 on / open, 2 dimmed
+                            if _DISPLAY["signals"].get(name) != p.Data[0]:
+                                log(f"{name}: {('off', 'on', 'dimmed')[min(p.Data[0], 2)]}")
+                            _DISPLAY["signals"][name] = p.Data[0]
                     return 1
                 return u32.DefWindowProcW(h, msg, wp, lp)
 
@@ -660,8 +700,11 @@ def start_display_watch():
             u32.RegisterClassW(ctypes.byref(wc))
             hwnd = u32.CreateWindowExW(0, "VPNToolDisplayWatch", "", 0, 0, 0, 0, 0,
                                        wintypes.HWND(-3), None, hinst, None)   # HWND_MESSAGE
-            if not hwnd or not u32.RegisterPowerSettingNotification(hwnd, ctypes.byref(disp), 0):
-                log("display watch: not available")
+            missing = [name for name, g in guids.items()
+                       if not hwnd or not u32.RegisterPowerSettingNotification(hwnd, ctypes.byref(g), 0)]
+            if missing:
+                log(f"display watch: not available: {', '.join(missing)}")
+            if len(missing) == len(guids):
                 return
             m = wintypes.MSG()
             while u32.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
@@ -677,7 +720,7 @@ def screen_unavailable() -> str:
     lid closed) or '' when it's fine."""
     if screen_locked():
         return "locked"
-    if _DISPLAY["on"] is False:
+    if screen_dark():
         return "off"
     return ""
 
@@ -1120,6 +1163,9 @@ def watch_loop(nif):
     state = "connected"
     warn = SESSION_WARN_MINUTES * 60
     renew_until, renewing = 0.0, False       # c pressed once: until when the second press counts
+    retry_now = False                        # c pressed while waiting for the next try
+    recent_code = False                      # the last try failed after a code was sent
+    dead = away = False                      # Ivanti's window didn't react / nobody was at the laptop
 
     def status():
         ending = state == "connected" and ses.left() is not None and ses.left() < warn
@@ -1136,6 +1182,7 @@ def watch_loop(nif):
         if DASH:
             DASH.set_row("Watch", GREEN if state == "connected" and not ending else YELLOW, info)
             DASH.idle = "watching"
+            DASH.c_retries = state != "connected"
             return
         line = f"{fg(ACCENT)}{g} Watching…{RESET} {fg(GREY)}({info} · esc to stop){RESET}"
         out("\r" + cut_ansi(line, cols() - 1) + CLR, end="")
@@ -1222,6 +1269,11 @@ def watch_loop(nif):
             STATS["suspended"] = False
             event("reconnecting (you pressed c)", GREEN)
             next_check, renewing = time.time(), True      # said already: no "VPN dropped"
+        elif state != "connected" and not STATS.get("suspended") and (
+                key == "c" or (away and not (recent_code or locked_wait or offline) and idle_seconds() < 2)):
+            # you're back: no reason to wait for the next try (not by itself after a failed code)
+            event("trying again (you pressed c)" if key == "c" else "you're back - trying again", GREEN)
+            fails, next_check, retry_now, away = 0, time.time(), True, False
         elif key == "c" and state == "connected":
             if time.time() < renew_until:                 # second press: do it
                 renew_until = 0.0
@@ -1271,6 +1323,8 @@ def watch_loop(nif):
                 event("watch automatically next time: " + ("yes" if keep else
                       "no - you'll be asked again"), GREEN if keep else GREY)
             return True
+        if state != "connected" and idle_seconds() > 60:
+            away = True
         if time.time() < next_check:
             time.sleep(0.12)
             continue
@@ -1315,6 +1369,8 @@ def watch_loop(nif):
                 elif offline:
                     event("Network is back - reconnecting", GREEN)
                     offline = False
+                elif retry_now or dead:
+                    pass                                   # said already
                 else:
                     if not fails:
                         down_since = time.time()
@@ -1326,12 +1382,13 @@ def watch_loop(nif):
                               " - reconnecting" if ended
                               else "VPN dropped - reconnecting")
                     renewing = False
+                by_you, retry_now, away, recent_code = retry_now, False, False, False
                 state = "reconnecting"
                 status()                                   # show it now, not after the attempt
                 if DASH:
                     DASH.set_row("VPN", YELLOW, "down · reconnecting")
                 tokens_before = STATS["tokens_sent"]
-                STATS["locked_abort"] = False
+                STATS["locked_abort"] = STATS["window_dead"] = False
                 # network changed while the VPN was down (home Wi-Fi -> mobile data...): routes first
                 with contextlib.suppress(Exception):
                     cur = next((i for i in internet_interfaces() if i.index == nif.index), None)
@@ -1351,7 +1408,7 @@ def watch_loop(nif):
                         nif = new
                         step_check(nif)
                     reconnects += 1
-                    fails = 0
+                    fails, dead = 0, False
                     event(f"Back online after {fmt_dur(time.time() - down_since)}", GREEN)
                     up_since, state = time.time(), "connected"
                     ses.connected(STATS.get("session_start"))
@@ -1375,6 +1432,19 @@ def watch_loop(nif):
                     next_check = time.time() + 2
                     continue
 
+                # ---- Ivanti's window didn't react, so no login was started: not a failure
+                if STATS.get("window_dead") and STATS["tokens_sent"] == tokens_before:
+                    if DASH:
+                        DASH.unsay("VPN: Ivanti's window")
+                        DASH.set_row("VPN", YELLOW, "down · Ivanti's window doesn't react")
+                    if not dead or by_you:
+                        event("Ivanti's window doesn't react (lid closed?) - trying again when you're back, "
+                              f"and every {fmt_dur(WATCH_DEAD_RETRY)}")
+                    log(f"screen signals: {_DISPLAY['signals']}, idle {idle_seconds():.0f}s")
+                    dead, state, next_check = True, "waiting · Ivanti doesn't react", time.time() + WATCH_DEAD_RETRY
+                    away = idle_seconds() > 60
+                    continue
+
                 # ---- failed: protect the account before trying again
                 if DASH:
                     DASH.set_row("VPN", RED, "not connected")
@@ -1383,7 +1453,8 @@ def watch_loop(nif):
                 with contextlib.suppress(Exception):
                     no_secret = not totp_secret()
                 state = "disconnected"
-                if STATS["tokens_sent"] > tokens_before:
+                recent_code = STATS["tokens_sent"] > tokens_before
+                if recent_code:
                     note_token_fails()
                 token_fails = recent_token_fails()
                 if no_secret:
@@ -1395,7 +1466,7 @@ def watch_loop(nif):
                     stop_reason = f"{fails} reconnects failed in a row - the server may be down"
                 else:
                     wait = WATCH_BACKOFF[min(fails - 1, len(WATCH_BACKOFF) - 1)]
-                    event(f"Reconnect failed - next try in {fmt_dur(wait)}", RED)
+                    event(f"Reconnect failed - next try in {fmt_dur(wait)}, or press c", RED)
                     next_check = time.time() + wait
                     continue
                 out("\a", end="")                         # beep
@@ -1410,7 +1481,7 @@ def watch_loop(nif):
             # ---- VPN up (Ivanti may have reconnected by itself): keep the line true
             if DASH and not DASH.rows.get("VPN", (None, ""))[1].lower().startswith(("connected", "already")):
                 DASH.set_row("VPN", GREEN, f"Connected · {tunnel_adapter()}")
-                up_since, state, fails = time.time(), "connected", 0
+                up_since, state, fails, dead = time.time(), "connected", 0, False
                 if STATS.get("suspended"):
                     STATS["suspended"] = False
                     event("Resumed", GREEN)
@@ -3138,11 +3209,13 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
             if key not in errors_logged:                # log each kind once per attempt
                 errors_logged.add(key)
                 log(f"[New-UX] +{time.time() - t_start:.1f}s read error (looking again): {key}")
-        if (pressed_connect or busy_noted) and time.time() - last_progress > STALL_SECONDS:
-            restart("Ivanti seems stuck")
+        if time.time() - last_progress > STALL_SECONDS:
+            if not (pressed_connect or busy_noted) and restarts:      # a restart didn't help either
+                raise WindowDead(f"Ivanti's window doesn't react (it shows: {last_page or 'nothing'})")
+            restart("Ivanti seems stuck" if pressed_connect or busy_noted else "Ivanti's window doesn't react")
             continue
         time.sleep(UI_POLL)
-    raise StepFailed(f"not connected after {CONNECT_TIMEOUT}s")
+    raise StepFailed(f"not connected after {CONNECT_TIMEOUT}s (Ivanti shows: {last_page or 'nothing'})")
 
 
 # ---------------------------------------------------------------- session ---
@@ -3748,7 +3821,9 @@ def _connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
             if key not in _CLASSIC_ERRS:
                 _CLASSIC_ERRS.add(key)
                 log(f"[Classic] read error (looking again): {key}")
-        if (pressed_connect or ivanti_busy_noted) and time.time() - last_progress > STALL_SECONDS:
+        if time.time() - last_progress > STALL_SECONDS:
+            if not (pressed_connect or ivanti_busy_noted) and restarts:
+                raise WindowDead("Ivanti's window doesn't react")
             titles = ", ".join(sorted({t for _, t in classic_windows() if t != MAIN_TITLE})) or "none"
             step.note(f"no progress for {STALL_SECONDS}s (open Ivanti windows: {titles})", YELLOW)
             restart("Ivanti seems stuck")
@@ -3804,7 +3879,7 @@ def step_vpn(max_tries=None, offline_wait=None):
         taskbar("wait")
         return False
     except StepFailed as e:
-        STATS["locked_abort"] = isinstance(e, ScreenLocked)
+        STATS["locked_abort"], STATS["window_dead"] = isinstance(e, ScreenLocked), isinstance(e, WindowDead)
         s.fail(str(e))
         taskbar("error")
         return False

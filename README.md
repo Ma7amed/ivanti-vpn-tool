@@ -143,7 +143,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-  VPN TOOL   v20261231.6
+  VPN TOOL   v20270101
              connect + split-tunnel
              github.com/Ma7amed/ivanti-vpn-tool
   ───────────────────────────────────────────────────────────
@@ -158,7 +158,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
   │ 12:17:38  ● VPN dropped - reconnecting
   └ 12:19:19  ● Back online after 1m 41s
 
-  esc to stop · r to redraw · t to change colour · c for a new session
+  esc to stop · c for a new session · r to redraw · t to change colour
 ```
 
 `Esc` stops · `R` redraws · `T` changes the colour · `C` twice gets a new session · `U` twice installs an update (when there is one) · the window title shows the state too.

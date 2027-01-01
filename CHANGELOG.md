@@ -2,6 +2,11 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20270101] - 2027-01-01
+- `c` also works while the tool waits for the next try: it tries again at once. The bottom line says what `c` does at the moment
+- Lid closed or screen off: noticed on more laptops (four Windows signals instead of one). If Ivanti's window still doesn't react, that no longer counts as a failed login: the tool doesn't give up after 5 tries, and tries again as soon as you're back
+- Ivanti stuck before Connect could be pressed: it's restarted once, instead of waiting 300 seconds every time
+
 ## [20261231.6] - 2026-12-31
 - Fewer updates: new versions are first published as test versions, and offered to everyone only once they have proved themselves. `vpn config` > test versions = yes gets them all at once
 - An update no longer fails when a virus scanner or OneDrive has the new file open for a moment
