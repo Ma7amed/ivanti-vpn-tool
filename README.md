@@ -143,7 +143,7 @@ All commands work from `Win + R`, `cmd` and PowerShell.
 ### The live screen
 
 ```
-  VPN TOOL   v20270101.2
+  VPN TOOL   v20270102
              connect + split-tunnel
              github.com/Ma7amed/ivanti-vpn-tool
   ───────────────────────────────────────────────────────────

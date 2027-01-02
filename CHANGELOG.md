@@ -2,6 +2,11 @@
 
 All notable changes. Versions are dates (`YYYYMMDD`, plus `.2`, `.3` … for extra releases on the same day); `vpn update` shows the entries newer than yours.
 
+## [20270102] - 2027-01-02
+- Watch mode no longer gives up when the server is down for a while (maintenance at night): after 5 failed tries it goes on every 15 minutes, as long as no login was sent
+- Lockout protection: if Ivanti refuses the password or the account, that now counts like a failed code. Two within an hour and the tool stops
+- A wrong PC clock is noticed before a code is sent: the tool says how far it's off instead of using up your tries
+
 ## [20270101.2] - 2027-01-01
 - Fixed: reading the session time could take the keyboard away while you were writing. It counted a pause of 2 seconds as "idle", and repeated every minute when another window covered Ivanti. Now it waits for 30 idle seconds, gives the keyboard back in every case, stops after 3 tries, and says so under Recent when it used the mouse
 

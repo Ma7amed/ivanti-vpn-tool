@@ -50,7 +50,7 @@ try:
 except ImportError:          # not Windows
     msvcrt = None
 
-TOOL_VERSION = "20270101.2"
+TOOL_VERSION = "20270102"
 LAUNCHER_VERSION = 3         # raise it when launcher/vpnlauncher.c changes: installed copies then fetch it
 TOOL_AUTHOR = "github.com/Ma7amed/ivanti-vpn-tool"
 TOOL_DESCRIPTION = "Connect Ivanti VPN and keep internet access while it runs"
@@ -76,7 +76,10 @@ WATCH_INTERVAL = 10         # seconds between checks while watching
 # Account-lockout protection while watching:
 WATCH_BACKOFF = [60, 120, 300, 600, 900]  # wait before retry #1, #2, ... (seconds)
 WATCH_DEAD_RETRY = 900      # Ivanti's window doesn't react (lid closed?): try again after this many seconds
-WATCH_MAX_FAILS = 5         # stop watching after this many failed reconnects in a row
+WATCH_MAX_FAILS = 5         # after this many failed reconnects in a row: stop if a login was among them,
+                            # else (server down, nothing was sent) keep trying, this many seconds apart:
+WATCH_SLOW_RETRY = 900
+CLOCK_MAX_OFF = 45          # PC clock wrong by more seconds than this: codes would be rejected, send none
 WATCH_MAX_TOKEN_FAILS = 2   # stop watching after this many failed logins *with a token* per hour
 WATCH_TOKEN_TRIES = 1       # codes per automatic reconnect (manual runs use MAX_TOKEN_TRIES)       # auto-pick the Wi-Fi interface after this many seconds
 
@@ -602,6 +605,10 @@ class Suspended(StepFailed):
 
 class ScreenLocked(StepFailed):
     """Ivanti can't be operated while Windows is locked."""
+
+
+class Refused(StepFailed):
+    """Ivanti said no to the password, the code or the account: counts for the lockout protection."""
 
 
 class WindowDead(StepFailed):
@@ -1164,6 +1171,7 @@ def watch_loop(nif):
     warn = SESSION_WARN_MINUTES * 60
     renew_until, renewing = 0.0, False       # c pressed once: until when the second press counts
     retry_now = False                        # c pressed while waiting for the next try
+    login_failed = False                     # ... or any other since the VPN went down
     recent_code = False                      # the last try failed after a code was sent
     dead = away = False                      # Ivanti's window didn't react / nobody was at the laptop
 
@@ -1176,9 +1184,10 @@ def watch_loop(nif):
         if reconnects:
             info += f" · {reconnects} reconnect{'s' if reconnects > 1 else ''}"
         if fails:
-            info = f"{state} · retry {fails}/{WATCH_MAX_FAILS} in {fmt_dur(max(0, next_check - time.time()))}"
+            n = f" {fails}/{WATCH_MAX_FAILS}" if fails < WATCH_MAX_FAILS else ""       # no end: no count
+            info = f"{state} · retry{n} in {fmt_dur(max(0, next_check - time.time()))}"
         if state == "reconnecting":           # this line stands still during the attempt (the VPN line
-            info = state + (f" · try {fails + 1}/{WATCH_MAX_FAILS}" if fails else "")   # has the timer)
+            info = state + (f" · try {fails + 1}/{WATCH_MAX_FAILS}" if 0 < fails < WATCH_MAX_FAILS else "")   # has the timer)
         if DASH:
             DASH.set_row("Watch", GREEN if state == "connected" and not ending else YELLOW, info)
             DASH.idle = "watching"
@@ -1375,7 +1384,9 @@ def watch_loop(nif):
                     if not fails:
                         down_since = time.time()
                     ended = ses.left() is not None and ses.left() < 90
-                    if fails:
+                    if fails >= WATCH_MAX_FAILS:
+                        log(f"reconnect attempt {fails + 1}")
+                    elif fails:
                         event(f"reconnect attempt {fails + 1}/{WATCH_MAX_FAILS}")
                     elif not renewing:
                         event("session limit reached" + (f" ({fmt_dur(ses.limit)})" if ses.limit else "") +
@@ -1388,7 +1399,7 @@ def watch_loop(nif):
                 if DASH:
                     DASH.set_row("VPN", YELLOW, "down · reconnecting")
                 tokens_before = STATS["tokens_sent"]
-                STATS["locked_abort"] = STATS["window_dead"] = False
+                STATS["locked_abort"] = STATS["window_dead"] = STATS["refused"] = False
                 # network changed while the VPN was down (home Wi-Fi -> mobile data...): routes first
                 with contextlib.suppress(Exception):
                     cur = next((i for i in internet_interfaces() if i.index == nif.index), None)
@@ -1408,7 +1419,7 @@ def watch_loop(nif):
                         nif = new
                         step_check(nif)
                     reconnects += 1
-                    fails, dead = 0, False
+                    fails, dead, login_failed = 0, False, False
                     event(f"Back online after {fmt_dur(time.time() - down_since)}", GREEN)
                     up_since, state = time.time(), "connected"
                     ses.connected(STATS.get("session_start"))
@@ -1453,17 +1464,26 @@ def watch_loop(nif):
                 with contextlib.suppress(Exception):
                     no_secret = not totp_secret()
                 state = "disconnected"
-                recent_code = STATS["tokens_sent"] > tokens_before
+                recent_code = STATS["tokens_sent"] > tokens_before or bool(STATS.get("refused"))
+                login_failed = login_failed or recent_code
                 if recent_code:
                     note_token_fails()
                 token_fails = recent_token_fails()
                 if no_secret:
                     stop_reason = "no TOTP secret saved - run  vpn setup"
                 elif len(token_fails) >= WATCH_MAX_TOKEN_FAILS:
-                    stop_reason = (f"{len(token_fails)} logins with a code failed within an hour - "
+                    stop_reason = (f"{len(token_fails)} logins failed within an hour - "
                                    "stopped so your account doesn't get locked")
-                elif fails >= WATCH_MAX_FAILS:
-                    stop_reason = f"{fails} reconnects failed in a row - the server may be down"
+                elif fails >= WATCH_MAX_FAILS and login_failed:
+                    stop_reason = f"{fails} reconnects failed in a row"
+                elif fails >= WATCH_MAX_FAILS:           # no login was sent, so there's no risk in going on
+                    if fails > WATCH_MAX_FAILS and DASH:
+                        DASH.unsay("VPN: ", last=1)      # the same again: one line is enough
+                    if fails == WATCH_MAX_FAILS:
+                        event(f"{fails} tries failed, the server may be down - going on every "
+                              f"{fmt_dur(WATCH_SLOW_RETRY)}, or press c", RED)
+                    next_check = time.time() + WATCH_SLOW_RETRY
+                    continue
                 else:
                     wait = WATCH_BACKOFF[min(fails - 1, len(WATCH_BACKOFF) - 1)]
                     event(f"Reconnect failed - next try in {fmt_dur(wait)}, or press c", RED)
@@ -1481,7 +1501,7 @@ def watch_loop(nif):
             # ---- VPN up (Ivanti may have reconnected by itself): keep the line true
             if DASH and not DASH.rows.get("VPN", (None, ""))[1].lower().startswith(("connected", "already")):
                 DASH.set_row("VPN", GREEN, f"Connected · {tunnel_adapter()}")
-                up_since, state, fails, dead = time.time(), "connected", 0, False
+                up_since, state, fails, dead, login_failed = time.time(), "connected", 0, False, False
                 if STATS.get("suspended"):
                     STATS["suspended"] = False
                     event("Resumed", GREEN)
@@ -1513,6 +1533,8 @@ def watch_loop(nif):
             raise
         except Exception as e:
             event(f"check failed: {type(e).__name__}: {e}", RED)
+            if state != "connected":                      # never hurry from one login to the next
+                next_check = max(next_check, time.time() + WATCH_BACKOFF[1])
 
 
 def finish(ok: bool, started: float, summary: str, watch_nif=None, watch=False):
@@ -2013,8 +2035,70 @@ def totp_secret(timeout=20):
     return res.get("v")
 
 
+def is_refusal(text) -> bool:
+    return any(w in text.lower() for w in ("token", "credential", "authentic", "password", "denied", "locked"))
+
+
+class ClockCheck:
+    """Is the PC clock right? The codes depend on it, and wrong codes lead to a locked account.
+    Compares with the time that web servers put in every answer."""
+    HOSTS = ("www.google.com", "www.cloudflare.com", "github.com")
+
+    def __init__(self):
+        self.off, self.thread = None, None               # seconds the PC is ahead; None = not known
+
+    def start(self):
+        """In the background, while Ivanti is connecting."""
+        self.off = None
+        self.thread = threading.Thread(target=self._measure, daemon=True)
+        self.thread.start()
+
+    def result(self, wait=4.0):
+        if self.thread:
+            self.thread.join(wait)
+        return self.off
+
+    @staticmethod
+    def ask(host):
+        import http.client
+        from email.utils import parsedate_to_datetime
+        c = http.client.HTTPConnection(host, 80, timeout=3)          # not https: that fails with a wrong clock
+        try:
+            t0 = time.time()
+            c.request("HEAD", "/")
+            there = parsedate_to_datetime(c.getresponse().getheader("Date")).timestamp() + 0.5
+            return (t0 + time.time()) / 2 - there
+        finally:
+            c.close()
+
+    def _measure(self):
+        found = []
+
+        def one(host):
+            with contextlib.suppress(Exception):
+                found.append(self.ask(host))
+        ts = [threading.Thread(target=one, args=(h,), daemon=True) for h in self.HOSTS]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(3.5)
+        found.sort()
+        # two servers have to agree: one alone may be wrong
+        agree = next(((a + b) / 2 for a, b in zip(found, found[1:]) if b - a < 5), None)
+        if agree is not None:
+            log(f"PC clock: {agree:+.0f}s")
+        self.off = agree
+
+
+CLOCK = ClockCheck()
+
+
 def fresh_code(secret, last, step):
     import pyotp
+    off = CLOCK.result()
+    if off is not None and abs(off) > CLOCK_MAX_OFF:
+        raise StepFailed(f"your PC clock is {fmt_dur(abs(off))} {'ahead' if off > 0 else 'behind'}, codes would be "
+                         "rejected - no code sent. In Windows: Settings > Time & language > Date & time > Sync now")
     totp = pyotp.TOTP(secret)
     while True:
         left = totp.interval - (time.time() % totp.interval)
@@ -3090,10 +3174,9 @@ def _connect_newux(step, profile, names, max_tries, secret, shown) -> str:
             if retry and retry.enabled:
                 err = next((t for t in texts if re.search(r"\(\d{3,5}\)", t)), "") or \
                     next((t for t in texts if "timed out" in t.lower() or "error" in t.lower()), "an error")
-                if any(w in err.lower() for w in ("token", "credential", "authentic", "password",
-                                                   "denied", "locked")):
+                if is_refusal(err):
                     press(s_find(snap, "Button", "Cancel"))
-                    raise StepFailed(f"Ivanti: {err} - not retrying (protects your account)")
+                    raise Refused(f"Ivanti: {err} - not retrying (protects your account)")
                 error_retries += 1
                 if error_retries > NX_ERROR_RETRIES:
                     raise StepFailed(f"Ivanti: {err} - still failing after {NX_ERROR_RETRIES} retries")
@@ -3757,7 +3840,7 @@ def _connect_ivanti(step: Step, profile=None, names=(), max_tries=None) -> str:
                     msg = next((c.name for c in snap if c.ctype == "Text" and "error" in c.name.lower()),
                                "connection error")
                     press(s_find(snap, "Button", "Close"))
-                    raise StepFailed(f"Ivanti: {msg}")
+                    raise (Refused if is_refusal(msg) else StepFailed)(f"Ivanti: {msg}")
 
                 all_text = " ".join(c.name for c in snap).lower()
                 # "You have a session already running" - old session still open on the server
@@ -3893,6 +3976,7 @@ def step_vpn(max_tries=None, offline_wait=None):
             if not ok:
                 raise StepFailed(f"{why} - didn't try to connect")
             s.note("network is back")
+        CLOCK.start()
         adapter = connect_ivanti(s, profile, names, max_tries)
     except Suspended as e:
         STATS["suspended"] = True
@@ -3901,6 +3985,7 @@ def step_vpn(max_tries=None, offline_wait=None):
         return False
     except StepFailed as e:
         STATS["locked_abort"], STATS["window_dead"] = isinstance(e, ScreenLocked), isinstance(e, WindowDead)
+        STATS["refused"] = isinstance(e, Refused)
         s.fail(str(e))
         taskbar("error")
         return False
@@ -4438,8 +4523,8 @@ def mode_connect(routes_only=False, watch=False):
         say(f"{len(earlier)} login{'s' if len(earlier) > 1 else ''} with a code failed in the last hour - "
             "sending one code at most now, so your account doesn't get locked", WHITE, YELLOW)
     if not routes_only and not step_vpn(max_tries=WATCH_TOKEN_TRIES if earlier else None):
-        if STATS["tokens_sent"] and not STATS.get("suspended"):
-            note_token_fails(STATS["tokens_sent"])
+        if (STATS["tokens_sent"] or STATS.get("refused")) and not STATS.get("suspended"):
+            note_token_fails(STATS["tokens_sent"] or 1)
         if STATS.get("suspended"):
             nif = step_routes(prefer=pre)
             finish(True, t0, "VPN is suspended (you paused it in Ivanti) - press Resume there.",

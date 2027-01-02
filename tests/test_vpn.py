@@ -470,7 +470,7 @@ class SessionTest(unittest.TestCase):
     # ---- the real watch loop on a simulated clock
     def watch(self, keys=(), limit=H8, hours=9, start_now=True, disconnects=True, readable=True, settings=None, busy=0,
               suspend=None, fail_logins=False, take_over=None,
-              update=None, resume=None, dead=None, no_login=None, back=(), read=None):
+              update=None, resume=None, dead=None, no_login=None, back=(), read=None, refuse=False):
         clock = Clock()
         self.asked = 0
         t0, settings, events, rows = clock.now, settings if settings is not None else {}, [], []
@@ -496,6 +496,9 @@ class SessionTest(unittest.TestCase):
                 vpn.STATS["window_dead"] = True
                 return False
             clock.sleep(20)
+            if refuse:                                          # the password is wrong: no code was asked for
+                vpn.STATS["refused"] = True
+                return False
             if no_login and clock.now - t0 < no_login:          # failed before a code was sent
                 return False
             if fail_logins:                                    # a code was sent, but no tunnel
@@ -531,7 +534,7 @@ class SessionTest(unittest.TestCase):
             def event(self, text, color=None):
                 events.append((round(clock.now - t0), text))
             redraw = lambda self: None
-            unsay = lambda self, *starts: Lines(events).unsay(*starts)
+            unsay = lambda self, *starts, **kw: Lines(events).unsay(*starts, **kw)
 
         ups = types.SimpleNamespace(ver=update, notes=["something new"], tick=lambda: None)
         self.installed, self.restarted = [], None
@@ -741,6 +744,32 @@ class SessionTest(unittest.TestCase):
         self.watch(limit=600, hours=2, dead=(0, 1000), keys=[(1100, "c")])
         self.assertAlmostEqual(self.vpnstate["logins"][0], 1120, delta=3)
 
+    def test_server_down_all_night(self):
+        texts = self.watch(limit=600, hours=9, no_login=7 * 3600)
+        self.assertIs(self.result, True)                           # never gave up
+        self.assertLess(self.vpnstate["logins"][0], 7 * 3600 + 960)
+        self.assertEqual(len([t for t in texts[:texts.index(next(t for t in texts if "Back online" in t))]
+                              if "failed" in t]), 5)               # 4 + "going on": not a line every 15 minutes
+        gaps = [b - a for a, b in zip(self.vpnstate["tries"], self.vpnstate["tries"][1:])]
+        self.assertTrue(all(g >= 900 for g in gaps[5:20]), gaps)
+
+    def test_an_unexpected_error_does_not_lead_to_quick_retries(self):
+        with mock.patch.object(vpn, "recent_token_fails", side_effect=RuntimeError("surprise")):
+            self.watch(limit=600, hours=1, no_login=9999)
+        gaps = [b - a for a, b in zip(self.vpnstate["tries"], self.vpnstate["tries"][1:])]
+        self.assertGreaterEqual(min(gaps), vpn.WATCH_BACKOFF[1])
+
+    def test_a_refused_password_is_not_tried_again_and_again(self):
+        self.watch(limit=600, hours=9, refuse=True)
+        self.assertIs(self.result, False)
+        self.assertEqual(len(self.vpnstate["tries"]), vpn.WATCH_MAX_TOKEN_FAILS)
+
+    def test_one_failed_login_keeps_the_limit_of_five(self):
+        with mock.patch.object(vpn, "WATCH_MAX_TOKEN_FAILS", 99):
+            self.watch(limit=600, hours=9, refuse=True)
+        self.assertIs(self.result, False)
+        self.assertEqual(len(self.vpnstate["tries"]), vpn.WATCH_MAX_FAILS)
+
     def test_c_does_not_weaken_the_lockout_protection(self):
         self.watch(limit=600, hours=3, fail_logins=True, keys=[(t, "c") for t in range(630, 2000, 7)])
         self.assertIs(self.result, False)
@@ -945,6 +974,43 @@ class ClickTest(unittest.TestCase):
                 u.GetAncestor.side_effect = [1] if on_top else [7, 1]
                 vpn._click_if_visible(ctl, 1)
             u.SetForegroundWindow.assert_called_once_with(7)
+
+
+class ClockTest(unittest.TestCase):
+    def off(self, *answers):
+        """The measured clock error when the servers say these offsets (None = no answer)."""
+        check, todo = vpn.ClockCheck(), dict(zip(vpn.ClockCheck.HOSTS, answers))
+
+        def ask(host):
+            if todo[host] is None:
+                raise OSError
+            return todo[host]
+        check.ask = ask
+        check.start()
+        return check.result()
+
+    def test_two_servers_have_to_agree(self):
+        self.assertAlmostEqual(self.off(74.2, 74.9, None), 74.55)
+        self.assertAlmostEqual(self.off(0.3, 900, 0.1), 0.2)      # one is wrong
+        self.assertIsNone(self.off(74, None, None))
+        self.assertIsNone(self.off(0, 300, 900))
+
+    def test_no_code_with_a_wrong_clock(self):
+        class TOTP:
+            interval = 30
+            now = staticmethod(lambda: "111111")
+            def __init__(self, secret): pass
+        for off, sent in ((74, False), (-3600, False), (20, True), (None, True)):
+            stats = {"tokens_sent": 0}
+            with mock.patch.multiple(vpn, CLOCK=types.SimpleNamespace(result=lambda: off), STATS=stats, TOTP_MIN_LEFT=0,
+                                     load_settings=dict, save_settings=lambda **k: None), \
+                    mock.patch.dict(sys.modules, pyotp=types.SimpleNamespace(TOTP=TOTP)):
+                if sent:
+                    self.assertEqual(vpn.fresh_code("S", "", FakeStep()), "111111")
+                else:
+                    with self.assertRaisesRegex(vpn.StepFailed, "clock is .* (ahead|behind)"):
+                        vpn.fresh_code("S", "", FakeStep())
+                    self.assertNotIn("last_code", stats)
 
 
 class ScreenTest(unittest.TestCase):
